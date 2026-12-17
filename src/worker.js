@@ -871,7 +871,8 @@ const PAGE = `<!doctype html>
              border:1px solid rgba(255,255,255,.16); border-radius:999px; padding:8px 16px;
              color:var(--mist); font-size:13px; font-family:inherit; cursor:pointer; }
   #roomHint .chip.copied { border-color:var(--amber); color:var(--amber); }
-  #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px; }
+  #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px;
+             font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; direction:ltr; }
   body.incall { overflow:hidden; height:100dvh; }
   body.incall main { padding:0; max-width:none; }
   body.incall header { position:fixed; top:0; inset-inline:0; z-index:20; pointer-events:none;
@@ -904,12 +905,30 @@ const PAGE = `<!doctype html>
               inset-inline-end:14px; bottom:calc(108px + env(safe-area-inset-bottom));
               border-radius:18px; border:1.5px solid rgba(255,184,77,.75);
               box-shadow:0 8px 28px rgba(0,0,0,.65);
-              touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none; }
+              touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none;
+              container-type:inline-size; }
   .tile.local.pip.dragging, .tile.pip-remote.dragging { cursor:grabbing; }
-  .tile.local.pip .label, .tile.pip-remote .label { display:flex; bottom:6px; inset-inline-start:6px;
-              padding:3px 8px; font-size:10.5px; max-width:calc(100% - 50px); z-index:5; }
-  .tile.pip-remote .label, .tile.last-row.pip-remote .label { bottom:6px; max-width:calc(100% - 12px); }
-  .tile.local.pip .label { bottom:50px; max-width:calc(100% - 12px); }
+  /* اسم در تصویر کوچک وسط است: دوربین روشن پایینِ وسط، خاموش زیر آواتار */
+  .tile.local.pip .label, .tile.pip-remote .label { display:flex; bottom:6px;
+              left:50%; inset-inline-start:auto; transform:translateX(-50%);
+              justify-content:center; padding:3px 8px; font-size:10.5px;
+              max-width:calc(100% - 12px); z-index:5; }
+  .tile.local.pip .label span:last-child, .tile.pip-remote .label span:last-child {
+              overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .tile.local.pip:has(.empty:not([style*="none"])) .label,
+  .tile.pip-remote:has(.empty:not([style*="none"])) .label {
+              top:calc(50% + 28px); bottom:auto; }
+  /* دکمه‌ی چرخش گوشه‌ی پایین است؛ اسمِ حالت ویدیو از آن فاصله می‌گیرد */
+  html[dir="rtl"] .tile.local.pip:has(.empty[style*="none"]) .label {
+              left:calc(50% + 20px); max-width:calc(100% - 56px); }
+  html[dir="ltr"] .tile.local.pip:has(.empty[style*="none"]) .label {
+              left:calc(50% - 20px); max-width:calc(100% - 56px); }
+  .tile.local.pip .label .dot, .tile.pip-remote .label .dot { display:none; }
+  /* در اندازه‌ی کوچک/پیش‌فرض اسم بالای دکمه‌ی چرخش و وسط می‌نشیند تا بریده نشود */
+  @container (max-width:130px) {
+    html[dir] .tile.local.pip:has(.empty[style*="none"]) .label {
+              left:50%; bottom:50px; max-width:calc(100% - 12px); }
+  }
   .pipResize { display:none; position:absolute; z-index:6; top:0; left:0; width:34px; height:34px;
               cursor:nwse-resize; touch-action:none; }
   .pipResize::before { content:""; position:absolute; top:7px; left:7px; width:14px; height:14px;
@@ -929,20 +948,28 @@ const PAGE = `<!doctype html>
   .tile .empty span { width:96px; height:96px; border-radius:50%; border:3px solid var(--amber);
              background:rgba(255,184,77,.08); display:flex; align-items:center; justify-content:center;
              font-size:42px; font-weight:800; color:var(--amber); }
-  .tile .label { position:absolute; z-index:2; bottom:12px; inset-inline-start:12px; display:flex; gap:7px;
+  /* اسم همه‌جا وسط کاشی است: ویدیو روشن پایینِ وسط، خاموش زیر آواتار */
+  .tile .label { position:absolute; z-index:2; bottom:12px; left:50%; transform:translateX(-50%);
+                 display:flex; gap:7px; justify-content:center;
                  align-items:center; background:rgba(0,0,0,.55); padding:5px 13px;
                  border-radius:999px; font-size:13px; max-width:82%; white-space:nowrap;
                  overflow:hidden; text-overflow:ellipsis; }
+  .tile .label span:last-child { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .tile:not(.pip):not(.pip-remote):has(.empty:not([style*="none"])) .label {
+                 top:calc(50% + 58px); bottom:auto; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
+  .tile.last-row:has(.empty:not([style*="none"])) .label { bottom:auto; }
   #grid.spotlight .tile .label { bottom:12px; }
+  #grid.spotlight .tile:has(.empty:not([style*="none"])) .label { bottom:auto; }
   #grid[data-remotes="0"] .tile.local .label,
   #grid[data-remotes="1"] .tile.local:not(.pip) .label { display:none; }
-  /* برچسب اسم بالای دکمه‌ی چرخش باشد تا روی هم نیفتند */
-  .tile.local.expanded .label { bottom:calc(170px + env(safe-area-inset-bottom));
-                 inset-inline-start:16px; max-width:calc(100% - 32px); }
+  .tile.local.expanded .label { display:flex; bottom:calc(112px + env(safe-area-inset-bottom));
+                 top:auto; max-width:calc(100% - 160px); }
+  .tile.local.expanded:has(.empty:not([style*="none"])) .label {
+                 top:calc(50% + 58px); bottom:auto; }
   .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--amber); }
   .dot.on { background:#ffb84d; } .dot.off { background:var(--red); }
-  .tile .badges { position:absolute; z-index:2; top:calc(10px + env(safe-area-inset-top)); inset-inline-start:12px;
+  .tile .badges { position:absolute; z-index:2; top:calc(66px + env(safe-area-inset-top)); inset-inline-start:12px;
                   display:flex; gap:6px; }
   .tile .badge { background:rgba(0,0,0,.6); border:1px solid rgba(255,184,77,.55); color:var(--amber);
                  border-radius:999px; padding:3px 10px; font-size:11.5px; font-weight:700; }
@@ -991,13 +1018,14 @@ const PAGE = `<!doctype html>
               border:1px solid var(--line); border-bottom:0;
               border-radius:28px 28px 0 0; padding:10px 22px calc(18px + env(safe-area-inset-bottom));
               box-shadow:0 -14px 44px rgba(0,0,0,.7); text-align:center;
-              animation:sheetUp .28s cubic-bezier(.2,.9,.3,1); max-height:86dvh; overflow:auto; }
+              animation:sheetUp .28s cubic-bezier(.2,.9,.3,1); max-height:92dvh; overflow:auto; }
   @keyframes sheetUp { from { transform:translateY(36px); opacity:.4; } }
   .sheetWrap .handle { width:44px; height:5px; border-radius:99px; background:#333; margin:2px auto 14px; }
   .sheetWrap h3 { margin:0 0 4px; font-size:18px; }
   .sheetWrap .hint { margin:0 0 16px; color:var(--mist); font-size:13.5px; }
   #qrCanvas { background:#fff; border-radius:18px; padding:12px; width:216px; height:216px; image-rendering:pixelated; }
-  #shareCode { margin:14px 0 4px; font-size:26px; font-weight:800; letter-spacing:4px; color:var(--amber); direction:ltr; }
+  #shareCode { margin:14px 0 4px; font-size:26px; font-weight:800; letter-spacing:4px; color:var(--amber); direction:ltr;
+             font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
   .codeLabel { color:var(--mist); font-size:12.5px; margin-bottom:16px; }
   .actions { display:flex; flex-direction:column; gap:9px; }
   .actions button[hidden] { display:none; }
@@ -1030,7 +1058,7 @@ const PAGE = `<!doctype html>
               display:none; justify-content:center; pointer-events:none; }
   #reactBar.show { display:flex; }
   #reactBar .inner { pointer-events:auto; display:flex; gap:4px; align-items:center;
-              background:rgba(14,14,14,.92); border:1px solid rgba(255,255,255,.16);
+              background:rgba(14,14,14,.98); border:1px solid rgba(255,255,255,.16);
               border-radius:999px; padding:8px 12px; box-shadow:0 12px 36px rgba(0,0,0,.55); }
   #reactBar button { background:transparent; font-size:26px; padding:6px 8px; border-radius:50%; line-height:1; }
   #reactBar button:active { transform:scale(1.25); }
@@ -1305,6 +1333,9 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-aria]").forEach(function (el) { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
   $("langBtn").textContent = lang === "fa" ? "EN" : "فا";
     renderRoomChip(false);
+  document.querySelectorAll(".msg.me .who").forEach(function (el) { el.textContent = t("you"); });
+  if (typeof peers !== "undefined" && typeof setBadges === "function")
+    peers.forEach(function (entry) { setBadges(entry); });
   syncMore();
   if (typeof syncButtons === "function" && document.body.classList.contains("incall")) syncButtons();
   if (typeof syncLobby === "function") syncLobby();
