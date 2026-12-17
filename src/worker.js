@@ -18,6 +18,19 @@ const USAGE_CAP_MINUTES = 17000;
 const EMPTY_ROOM_TTL_MS = 10 * 60 * 1000;
 const REACTIONS = ["❤️", "👍", "👏", "😂", "🎉"];
 const SLOTS = { audio: "audio", video: "video", screen: "video" };
+const DEFAULT_SETTINGS = { locked: false, maxPeers: MAX_PEERS, chatOn: true };
+
+// تنظیمات اتاق فقط از میزبان پذیرفته می‌شود؛ مقادیر همیشه امن‌سازی می‌شوند.
+function sanitizeSettings(raw, base) {
+  const s = Object.assign({}, DEFAULT_SETTINGS, base || {});
+  if (raw && typeof raw === "object") {
+    if (typeof raw.locked === "boolean") s.locked = raw.locked;
+    if (typeof raw.chatOn === "boolean") s.chatOn = raw.chatOn;
+    const max = Math.floor(Number(raw.maxPeers));
+    if (Number.isFinite(max)) s.maxPeers = Math.min(MAX_PEERS, Math.max(2, max));
+  }
+  return s;
+}
 
 const SEC_HEADERS = {
   "Content-Security-Policy":
@@ -85,6 +98,21 @@ export class CallRoom {
     for (const p of this.peers()) {
       if (p.att.id !== exceptId) this.send(p.ws, obj);
     }
+  }
+
+  async getSettings() {
+    const stored = await this.ctx.storage.get("settings");
+    if (stored) return sanitizeSettings(stored);
+    // سازگاری با اتاق‌های پیش از تنظیمات: کلید قدیمی «locked»
+    const locked = !!(await this.ctx.storage.get("locked"));
+    return sanitizeSettings({ locked });
+  }
+
+  async saveSettings(settings) {
+    const clean = sanitizeSettings(settings);
+    await this.ctx.storage.put("settings", clean);
+    await this.ctx.storage.put("locked", clean.locked);
+    return clean;
   }
 
   usageStub() {
@@ -297,19 +325,25 @@ export class CallRoom {
     if (msg.type === "join" && att.name === null) {
       if (att.deadline && Date.now() > att.deadline) { ws.close(1013, "join timeout"); return; }
       const others = this.peers();
-      if (others.length >= MAX_PEERS) {
-        this.send(ws, { type: "full", max: MAX_PEERS });
+      const isCreator = others.length === 0;
+      // اتاق خالیِ منقضی: وضعیت قبلی (قفل/میزبان/تنظیمات) دور ریخته می‌شود.
+      const emptySince = await this.ctx.storage.get("emptySince");
+      if (isCreator && emptySince && Date.now() - emptySince >= EMPTY_ROOM_TTL_MS) {
+        await this.ctx.storage.delete("locked");
+        await this.ctx.storage.delete("hostId");
+        await this.ctx.storage.delete("settings");
+      }
+      // سازنده می‌تواند تنظیمات را پیش از آمدن بقیه از لابی اعمال کند؛
+      // تنظیمات ارسالیِ کسی که به اتاق پرشده می‌پیوندد نادیده گرفته می‌شود.
+      const settings = isCreator
+        ? sanitizeSettings(msg.settings)
+        : await this.getSettings();
+      if (others.length >= settings.maxPeers) {
+        this.send(ws, { type: "full", max: settings.maxPeers });
         ws.close(1013, "room full");
         return;
       }
-      // اتاق خالیِ منقضی: وضعیت قبلی (قفل/میزبان) دور ریخته می‌شود.
-      const emptySince = await this.ctx.storage.get("emptySince");
-      if (others.length === 0 && emptySince && Date.now() - emptySince >= EMPTY_ROOM_TTL_MS) {
-        await this.ctx.storage.delete("locked");
-        await this.ctx.storage.delete("hostId");
-      }
-      const locked = !!(await this.ctx.storage.get("locked"));
-      if (locked && others.length > 0) {
+      if (settings.locked && others.length > 0) {
         this.send(ws, { type: "locked" });
         ws.close(1013, "room locked");
         return;
@@ -320,7 +354,7 @@ export class CallRoom {
         return;
       }
       const name = String(msg.name || "Guest").slice(0, 24).trim() || "Guest";
-      const isHost = others.length === 0;
+      const isHost = isCreator;
       const now = Date.now();
       const mine = Object.assign({}, att, {
         name, token: crypto.randomUUID(), tokenExp: now + TOKEN_TTL_MS,
@@ -330,13 +364,14 @@ export class CallRoom {
       await this.ctx.storage.delete("emptySince");
       if (isHost) {
         await this.ctx.storage.put("hostId", att.id);
-        await this.ctx.storage.put("locked", false);
+        await this.saveSettings(settings);
       }
       const history = (await this.ctx.storage.get("chat")) || [];
       this.send(ws, {
         type: "welcome", id: att.id, token: mine.token, host: isHost, history,
         hostId: isHost ? att.id : (await this.ctx.storage.get("hostId")) || null,
-        locked, peers: others.map((p) => this.publicPeer(p.att)),
+        locked: settings.locked, settings,
+        peers: others.map((p) => this.publicPeer(p.att)),
       });
       this.broadcast({ type: "peer-joined", peer: this.publicPeer(mine) }, att.id);
       return;
@@ -347,7 +382,9 @@ export class CallRoom {
     // از مسیر سرور (بعد از انتشار موفق روی SFU) انجام می‌شود.
 
     if (msg.type === "ping") {
-      this.send(ws, { type: "sync",
+      const settings = await this.getSettings();
+      this.send(ws, { type: "sync", settings, locked: settings.locked,
+        hostId: (await this.ctx.storage.get("hostId")) || null,
         peers: this.peers().filter((p) => p.att.id !== att.id)
           .map((p) => this.publicPeer(p.att)) });
       const now = Date.now();
@@ -360,6 +397,10 @@ export class CallRoom {
     }
 
     if (msg.type === "chat") {
+      if (!(await this.getSettings()).chatOn) {
+        this.send(ws, { type: "chat-off" });
+        return;
+      }
       const text = String(msg.text || "").slice(0, 500).trim();
       if (!text) return;
       const times = this.rateOk(att, "chatTimes", 20, 60000);
@@ -399,16 +440,32 @@ export class CallRoom {
       return;
     }
 
-    if (msg.type === "lock") {
-      if (!att.host) return;
-      const locked = !!msg.locked;
-      await this.ctx.storage.put("locked", locked);
-      this.broadcast({ type: "room-locked", locked });
+    // کنترل‌های میزبان: غیرمیزبان نه در رابط می‌بیند، نه سرور قبول می‌کند.
+    if (msg.type === "settings" || msg.type === "lock") {
+      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      const patch = msg.type === "lock" ? { locked: !!msg.locked } : msg.settings;
+      const settings = await this.saveSettings(
+        sanitizeSettings(patch, await this.getSettings()));
+      this.broadcast({ type: "room-settings", settings });
+      this.broadcast({ type: "room-locked", locked: settings.locked });
+      return;
+    }
+
+    if (msg.type === "transfer-host") {
+      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      if (typeof msg.id !== "string" || msg.id === att.id) return;
+      const target = this.peers().find((p) => p.att.id === msg.id);
+      if (!target) return;
+      ws.serializeAttachment(Object.assign({}, att, { host: false }));
+      target.ws.serializeAttachment(Object.assign({}, target.att, { host: true }));
+      await this.ctx.storage.put("hostId", target.att.id);
+      this.broadcast({ type: "host-changed", hostId: target.att.id, name: target.att.name });
       return;
     }
 
     if (msg.type === "kick") {
-      if (!att.host || typeof msg.id !== "string" || msg.id === att.id) return;
+      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      if (typeof msg.id !== "string" || msg.id === att.id) return;
       const target = this.peers().find((p) => p.att.id === msg.id);
       if (!target) return;
       this.send(target.ws, { type: "kicked" });
@@ -430,13 +487,15 @@ export class CallRoom {
       await this.ctx.storage.delete("chat"); // تاریخچه فقط عمر اتاق را دارد
       await this.ctx.storage.put("emptySince", Date.now());
       await this.ctx.storage.setAlarm(Date.now() + EMPTY_ROOM_TTL_MS);
-    } else if (att.host) {
-      // میزبان رفت: قدیمی‌ترین نفر باقی‌مانده میزبان می‌شود.
+    } else if (att.host &&
+               (await this.ctx.storage.get("hostId")) === att.id) {
+      // میزبان بدون واگذاری رفت: قدیمی‌ترین نفر باقی‌مانده میزبان می‌شود.
+      // (نگهبان hostId جلوی اجرای دوباره در close/error را می‌گیرد.)
       remaining.sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
       const next = remaining[0];
       next.ws.serializeAttachment(Object.assign({}, next.att, { host: true }));
       await this.ctx.storage.put("hostId", next.att.id);
-      this.broadcast({ type: "host-changed", hostId: next.att.id });
+      this.broadcast({ type: "host-changed", hostId: next.att.id, name: next.att.name });
     }
   }
 
@@ -788,7 +847,12 @@ const PAGE = `<!doctype html>
   #lobbyToggles button.active { border-color:var(--amber); color:var(--amber); background:rgba(58,36,3,.82); }
   #lobbyToggles button .st { font-size:12px; color:var(--mist); }
   #lobbyToggles button.active .st { color:var(--amber); }
-  #joinBox #roomHint { text-align:center; margin:2px 0 0; }
+  #joinBox #roomHint { text-align:center; margin:2px 0 0;
+             display:flex; justify-content:center; gap:8px; flex-wrap:wrap; }
+  #lobbySettingsBtn { display:inline-flex; align-items:center; gap:7px;
+             background:rgba(10,10,10,.78); border:1px solid rgba(255,255,255,.16);
+             border-radius:999px; padding:8px 16px; color:var(--mist);
+             font-size:13px; font-weight:700; font-family:inherit; cursor:pointer; }
   #roomHint .chip { display:inline-flex; align-items:center; gap:8px; background:rgba(10,10,10,.78);
              border:1px solid rgba(255,255,255,.16); border-radius:999px; padding:8px 16px;
              color:var(--mist); font-size:13px; font-family:inherit; cursor:pointer; }
@@ -900,6 +964,7 @@ const PAGE = `<!doctype html>
   #shareCode { margin:14px 0 4px; font-size:26px; font-weight:800; letter-spacing:4px; color:var(--amber); direction:ltr; }
   .codeLabel { color:var(--mist); font-size:12.5px; margin-bottom:16px; }
   .actions { display:flex; flex-direction:column; gap:9px; }
+  .actions button[hidden] { display:none; }
   .actions button { display:flex; align-items:center; justify-content:center; gap:9px;
               width:100%; padding:14px; border-radius:16px; font-size:15px; font-weight:700;
               background:#181818; border:1px solid var(--line); }
@@ -939,6 +1004,15 @@ const PAGE = `<!doctype html>
                  border-radius:999px; padding:2px 9px; font-weight:700; }
   .person button { background:#3a1512; color:#ff8a7a; border-radius:999px; padding:7px 14px;
                    font-size:12.5px; font-weight:700; flex:none; }
+  .person button.transfer { background:rgba(255,184,77,.1); color:var(--amber);
+                   border:1px solid rgba(255,184,77,.5); }
+  .stepper { display:flex; align-items:center; justify-content:space-between; gap:10px;
+             width:100%; padding:10px 14px; border-radius:16px; background:#181818;
+             border:1px solid var(--line); font-size:15px; font-weight:700; }
+  .stepper .ctl { display:flex; align-items:center; gap:12px; }
+  .stepper .ctl button { width:38px; height:38px; border-radius:50%; padding:0;
+             font-size:20px; font-weight:800; background:#232323; color:var(--amber); }
+  .stepper .ctl b { min-width:22px; text-align:center; color:var(--amber); font-size:17px; }
   .sectLabel { text-align:start; color:var(--mist); font-size:12.5px; font-weight:700; margin:16px 2px 8px; }
 </style>
 </head>
@@ -960,7 +1034,7 @@ const PAGE = `<!doctype html>
       </div>
       <input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name">
       <button class="primary" id="joinBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
-      <p id="roomHint"></p>
+      <p id="roomHint"><button type="button" id="lobbySettingsBtn"><span data-i18n="roomSettings">تنظیمات اتاق</span></button></p>
     </div>
   </section>
   <section id="grid" hidden></section>
@@ -1024,11 +1098,28 @@ const PAGE = `<!doctype html>
       <button id="flipBtn"><span data-i18n="flipCam">چرخوندن دوربین</span><span class="st" id="flipState"></span></button>
       <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
       <button id="lockBtn" hidden><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
+      <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
     </div>
     <div class="sectLabel" data-i18n="people">شرکت‌کننده‌ها</div>
     <div id="peopleList"></div>
     <div class="actions" style="margin-top:14px">
       <button id="closeMoreBtn" class="ghost"><span data-i18n="close">بستن</span></button>
+    </div>
+  </div>
+</div>
+<div id="settingsSheet" class="sheetWrap" hidden>
+  <div class="backdrop" id="settingsBackdrop"></div>
+  <div class="sheet" role="dialog" aria-modal="true" data-i18n-aria="roomSettings" aria-label="تنظیمات اتاق">
+    <div class="handle"></div>
+    <h3 data-i18n="roomSettings">تنظیمات اتاق</h3>
+    <p class="hint" id="settingsHint"></p>
+    <div class="actions">
+      <button id="setLockBtn"><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
+      <button id="setChatBtn"><span data-i18n="chatSetting">چت</span><span class="st" id="setChatState"></span></button>
+      <div class="stepper"><span data-i18n="maxPeople">حداکثر نفرات</span>
+        <span class="ctl"><button type="button" id="maxMinus" aria-label="-">−</button><b id="maxVal">8</b><button type="button" id="maxPlus" aria-label="+">+</button></span>
+      </div>
+      <button id="closeSettingsBtn" class="ghost"><span data-i18n="close">بستن</span></button>
     </div>
   </div>
 </div>
@@ -1082,6 +1173,11 @@ var STRINGS = {
     lockRoom: "قفل اتاق", lockedNow: "اتاق قفل شد؛ کسی تازه نمی‌تونه بیاد تو.",
     unlockedNow: "قفل اتاق باز شد.",
     hostTag: "میزبان", people: "شرکت‌کننده‌ها", kick: "بیرون کردن",
+    roomSettings: "تنظیمات اتاق", chatSetting: "چت", maxPeople: "حداکثر نفرات",
+    settingsHintLobby: "اگه اتاق رو تو می‌سازی، اینا از اول اعمال می‌شن.",
+    settingsHintHost: "فقط تو به‌عنوان میزبان اینا رو می‌بینی و عوض می‌کنی.",
+    makeHost: "میزبان کن", hostNow: "{name} میزبان شد.",
+    chatOffMsg: "میزبان چت رو بسته.",
     youAreHost: "تو میزبانی؛ می‌تونی اتاق رو قفل کنی یا کسی رو بیرون کنی.",
     handUpMsg: "{name} دستش رو بلند کرد.", handDownMsg: "{name} دستش رو پایین آورد.",
     peerJoined: "{name} وارد شد.", peerLeft: "{name} رفت.",
@@ -1132,6 +1228,11 @@ var STRINGS = {
     lockRoom: "Lock room", lockedNow: "Room locked; nobody new can join.",
     unlockedNow: "Room unlocked.",
     hostTag: "Host", people: "Participants", kick: "Remove",
+    roomSettings: "Room settings", chatSetting: "Chat", maxPeople: "Max participants",
+    settingsHintLobby: "If you are creating the room, these apply from the start.",
+    settingsHintHost: "Only you, as host, see and change these.",
+    makeHost: "Make host", hostNow: "{name} is now the host.",
+    chatOffMsg: "The host turned chat off.",
     youAreHost: "You are the host; you can lock the room or remove someone.",
     handUpMsg: "{name} raised a hand.", handDownMsg: "{name} lowered their hand.",
     peerJoined: "{name} joined.", peerLeft: "{name} left.",
@@ -1175,7 +1276,8 @@ if (!room || !/^[A-Za-z0-9-]{10,32}$/.test(room)) {
   room = code;
   history.replaceState(null, "", "?room=" + room);
 }
-$("roomHint").innerHTML = '<button type="button" class="chip" id="roomChip"></button>';
+$("roomHint").insertAdjacentHTML("afterbegin",
+  '<button type="button" class="chip" id="roomChip"></button>');
 renderRoomChip(false);
 $("langBtn").addEventListener("click", function () {
   lang = lang === "fa" ? "en" : "fa";
@@ -1214,6 +1316,9 @@ var midOwner = new Map();
 var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
+var presetSettings = { locked: false, maxPeers: 8, chatOn: true };
+var roomSettings = { locked: false, maxPeers: 8, chatOn: true };
+var settingsMode = "lobby";
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
 var lobbyMicOn = true, lobbyCamOn = true, micPublish = true, camPublish = true;
 var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false;
@@ -1585,7 +1690,50 @@ function syncMore() {
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
   $("lockState").textContent = roomLocked ? t("on") : t("off");
+  $("hostSettingsBtn").hidden = !isHost;
+  $("hostSettingsState").textContent =
+    t("maxPeople") + ": " + (roomSettings ? roomSettings.maxPeers : 8);
   $("moreHint").textContent = isHost ? t("youAreHost") : "";
+}
+function applyRoomSettings(s) {
+  if (!s) return;
+  roomSettings = {
+    locked: !!s.locked,
+    maxPeers: Math.min(8, Math.max(2, Math.floor(Number(s.maxPeers)) || 8)),
+    chatOn: s.chatOn !== false,
+  };
+  roomLocked = roomSettings.locked;
+  $("chatBtn").style.display = roomSettings.chatOn ? "" : "none";
+  if (!roomSettings.chatOn) $("chatSheet").hidden = true;
+  syncMore(); syncSettingsSheet();
+}
+function currentSettings() {
+  var s = settingsMode === "room" ? roomSettings : presetSettings;
+  return s || { locked: false, maxPeers: 8, chatOn: true };
+}
+function syncSettingsSheet() {
+  var s = currentSettings();
+  $("settingsHint").textContent =
+    t(settingsMode === "room" ? "settingsHintHost" : "settingsHintLobby");
+  $("setLockBtn").classList.toggle("active", s.locked);
+  $("setLockState").textContent = s.locked ? t("on") : t("off");
+  $("setChatBtn").classList.toggle("active", s.chatOn);
+  $("setChatState").textContent = s.chatOn ? t("on") : t("off");
+  $("maxVal").textContent = s.maxPeers;
+}
+function changeSettings(patch) {
+  var s = Object.assign({}, currentSettings(), patch);
+  s.maxPeers = Math.min(8, Math.max(2, s.maxPeers));
+  if (settingsMode === "room") {
+    if (!isHost) return;
+    applyRoomSettings(s);
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "settings", settings: s }));
+    }
+  } else {
+    presetSettings = s;
+    syncSettingsSheet();
+  }
 }
 function renderPeople() {
   var list = $("peopleList");
@@ -1597,6 +1745,15 @@ function renderPeople() {
     div.appendChild(nm);
     if (tag) { var tg = document.createElement("span"); tg.className = "tag"; tg.textContent = tag; div.appendChild(tg); }
     if (kickId && isHost) {
+      var hostBtn = document.createElement("button");
+      hostBtn.type = "button"; hostBtn.className = "transfer";
+      hostBtn.textContent = t("makeHost");
+      hostBtn.onclick = function () {
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: "transfer-host", id: kickId }));
+        }
+      };
+      div.appendChild(hostBtn);
       var btn = document.createElement("button"); btn.type = "button"; btn.textContent = t("kick");
       btn.onclick = function () {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "kick", id: kickId }));
@@ -1611,7 +1768,9 @@ function renderPeople() {
 function connectWs(isReconnect) {
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(proto + "//" + location.host + "/ws/" + room);
-  ws.onopen = function () { ws.send(JSON.stringify({ type: "join", name: myName })); };
+  ws.onopen = function () {
+    ws.send(JSON.stringify({ type: "join", name: myName, settings: presetSettings }));
+  };
   ws.onmessage = function (ev) {
     var msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
@@ -1619,6 +1778,7 @@ function connectWs(isReconnect) {
       joinedRoom = true; // از اینجا به بعد انتشار مجاز است، نه در لابی
       myId = msg.id; myToken = msg.token;
       isHost = !!msg.host; hostId = msg.hostId; roomLocked = !!msg.locked;
+      applyRoomSettings(msg.settings);
       reconnectDelay = 1000;
       msg.peers.forEach(ensurePeer);
       if (Array.isArray(msg.history)) {
@@ -1670,6 +1830,10 @@ function connectWs(isReconnect) {
     }
     else if (msg.type === "chat") { addChat(msg); }
     else if (msg.type === "sync") {
+      if (msg.settings) applyRoomSettings(msg.settings);
+      if (msg.hostId) {
+        hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
+      }
       var seen = new Set();
       (msg.peers || []).forEach(function (peer) {
         seen.add(peer.id);
@@ -1694,13 +1858,21 @@ function connectWs(isReconnect) {
       if (e3) { e3.handUp = !!msg.up; setBadges(e3); }
       if (msg.from !== myId) setStatus(t(msg.up ? "handUpMsg" : "handDownMsg", { name: msg.name }));
     }
-    else if (msg.type === "room-locked") {
-      roomLocked = !!msg.locked; syncMore();
-      setStatus(t(roomLocked ? "lockedNow" : "unlockedNow"));
+    else if (msg.type === "room-settings") {
+      var wasLocked = roomLocked;
+      applyRoomSettings(msg.settings);
+      if (roomLocked !== wasLocked) {
+        setStatus(t(roomLocked ? "lockedNow" : "unlockedNow"));
+      }
     }
+    else if (msg.type === "room-locked") {
+      roomLocked = !!msg.locked; roomSettings.locked = roomLocked; syncMore();
+    }
+    else if (msg.type === "chat-off") { setStatus(t("chatOffMsg")); }
     else if (msg.type === "host-changed") {
       hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
       if (isHost) setStatus(t("youAreHost"));
+      else if (msg.name) setStatus(t("hostNow", { name: msg.name }));
     }
     else if (msg.type === "full") { setStatus(t("roomFull", { max: msg.max })); leaving = true; }
     else if (msg.type === "locked") { setStatus(t("roomLockedJoin")); leaving = true; }
@@ -2008,6 +2180,28 @@ $("moreBackdrop").onclick = function () { $("moreSheet").hidden = true; };
 $("closeMoreBtn").onclick = function () { $("moreSheet").hidden = true; };
 $("lockBtn").onclick = function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "lock", locked: !roomLocked }));
+};
+$("lobbySettingsBtn").onclick = function () {
+  settingsMode = "lobby"; syncSettingsSheet(); $("settingsSheet").hidden = false;
+};
+$("hostSettingsBtn").onclick = function () {
+  if (!isHost) return;
+  settingsMode = "room"; syncSettingsSheet();
+  $("moreSheet").hidden = true; $("settingsSheet").hidden = false;
+};
+$("settingsBackdrop").onclick = function () { $("settingsSheet").hidden = true; };
+$("closeSettingsBtn").onclick = function () { $("settingsSheet").hidden = true; };
+$("setLockBtn").onclick = function () {
+  changeSettings({ locked: !currentSettings().locked });
+};
+$("setChatBtn").onclick = function () {
+  changeSettings({ chatOn: !currentSettings().chatOn });
+};
+$("maxMinus").onclick = function () {
+  changeSettings({ maxPeers: currentSettings().maxPeers - 1 });
+};
+$("maxPlus").onclick = function () {
+  changeSettings({ maxPeers: currentSettings().maxPeers + 1 });
 };
 /* --- سازنده‌ی کیو‌آر داخلی (حالت بایت، تصحیح خطای M، نسخه‌های ۱ تا ۱۰) ---
    این پیاده‌سازی فشرده برای همین پروژه نوشته شده و کد شخص ثالثی در آن نیست؛

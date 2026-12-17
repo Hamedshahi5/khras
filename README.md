@@ -64,7 +64,7 @@ node test/sfu.mjs https://<your-worker>.workers.dev
 | فقط صدا (کم‌مصرف) | تصویر نه فرستاده می‌شود نه گرفته |
 | چرخوندن دوربین | جلو/پشت بدون قطع تماس |
 | اتصال دوباره‌ی خودکار | قطع شدن شبکه، ورود دوباره به همان اتاق |
-| کنترل میزبان | نفر اول میزبان است: قفل اتاق و بیرون کردن |
+| کنترل میزبان | سازنده‌ی اتاق میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
 | PWA | قابل نصب روی گوشی؛ فقط پوسته‌ی برنامه کش می‌شود، نه رسانه و API |
 
 ### امنیت
@@ -153,7 +153,7 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 | Audio only (data saver) | Video is neither sent nor received |
 | Camera flip | Front/back without dropping the call |
 | Auto-reconnect | Network drops rejoin the same room |
-| Host controls | First joiner is host: lock the room, remove people |
+| Host controls | The room creator is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
 | PWA | Installable; only the app shell is cached, never media or API |
 
 ### Security
