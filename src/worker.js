@@ -1101,7 +1101,7 @@ function drawQr(text) {
     if (matrix[y][x]) ctx.fillRect((x + quiet) * cell, (y + quiet) * cell, Math.ceil(cell), Math.ceil(cell));
 }
 function copyText(text, doneMsg) {
-  function done() { setStatus(doneMsg); }
+  function done() { setStatus(doneMsg); setTimeout(function () { if (document.body.classList.contains("incall")) updateCount(); }, 4300); }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(done, function () { fallback(); });
   } else fallback();
