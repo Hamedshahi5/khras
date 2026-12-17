@@ -6,6 +6,8 @@
 
 [فارسی](#فارسی) · [English](#english)
 
+**🌐 [صفحه‌ی معرفی خراس](https://sparky-cr.github.io/khras/) · [Khras landing page](https://sparky-cr.github.io/khras/)**
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras)
 
 ## فارسی
@@ -110,6 +112,8 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 ---
 
 ## English
+
+**🌐 [Khras landing page](https://sparky-cr.github.io/khras/)**
 
 "Khras" means "conversation" in the Sistani (Zaboli) dialect.
 
