@@ -832,7 +832,7 @@ const PAGE = `<!doctype html>
   #previewWrap { position:absolute; inset:0; overflow:hidden; background:#000; }
   #preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
   #preview.rear { transform:none; }
-  .flipFab { position:absolute; z-index:6; width:48px; height:48px; padding:0; border-radius:50%;
+  .flipFab { position:absolute; z-index:30; width:48px; height:48px; padding:0; border-radius:50%;
              display:flex; align-items:center; justify-content:center; color:var(--amber);
              background:rgba(10,10,10,.72); border:1.5px solid rgba(255,184,77,.75);
              box-shadow:0 8px 24px rgba(0,0,0,.6); backdrop-filter:blur(6px); }
@@ -908,7 +908,12 @@ const PAGE = `<!doctype html>
   .tile.local.pip .label, .tile.pip-remote .label { display:none; }
   .tile.local.pip .empty span, .tile.pip-remote .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
   .tile.local.expanded { position:fixed; inset:0; z-index:14; }
-  .tile.local.expanded .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); }
+  .tile.local.expanded .flipFab,
+  #grid[data-remotes="0"] .tile.local .flipFab,
+  .tile.local:not(.pip) .flipFab {
+    bottom:calc(108px + env(safe-area-inset-bottom));
+    inset-inline-start:16px; inset-inline-end:auto;
+    width:52px; height:52px; z-index:30; }
   .tile .empty { position:absolute; inset:0; z-index:1; display:flex; align-items:center; justify-content:center;
               background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   .tile .empty span { width:96px; height:96px; border-radius:50%; border:3px solid var(--amber);
@@ -920,7 +925,8 @@ const PAGE = `<!doctype html>
                  overflow:hidden; text-overflow:ellipsis; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
   #grid.spotlight .tile .label { bottom:12px; }
-  #grid[data-remotes="0"] .tile.local .label { display:none; }
+  #grid[data-remotes="0"] .tile.local .label,
+  #grid[data-remotes="1"] .tile.local:not(.pip) .label { display:none; }
   .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--amber); }
   .dot.on { background:#ffb84d; } .dot.off { background:var(--red); }
   .tile .badges { position:absolute; z-index:2; top:calc(10px + env(safe-area-inset-top)); inset-inline-start:12px;
@@ -1183,9 +1189,6 @@ var STRINGS = {
     screenEnded: "اشتراک صفحه تموم شد.",
     flipCam: "چرخوندن دوربین", frontCam: "جلو", backCam: "پشت",
     flipFailed: "چرخوندن دوربین نشد؛ شاید دوربین دیگه‌ای نیست.",
-    seenByOthers: "بقیه می‌بینن", hiddenFromOthers: "بقیه نمی‌بینن",
-    nowHidden: "تصویرت برای بقیه قطع شد؛ خودت هنوز می‌بینیش.",
-    nowVisible: "تصویرت برای بقیه باز شد.",
     audioOnly: "فقط صدا (کم‌مصرف)", on: "روشن", off: "خاموش",
     audioOnlyOn: "حالت فقط صدا روشن شد؛ تصویر نمی‌فرستی و نمی‌گیری.",
     audioOnlyOff: "حالت فقط صدا خاموش شد.",
@@ -1241,9 +1244,6 @@ var STRINGS = {
     screenEnded: "Screen sharing ended.",
     flipCam: "Flip camera", frontCam: "Front", backCam: "Back",
     flipFailed: "Could not flip the camera; there may be no other camera.",
-    seenByOthers: "Visible", hiddenFromOthers: "Hidden",
-    nowHidden: "Others no longer see you; your preview stays on.",
-    nowVisible: "Others can see you again.",
     audioOnly: "Audio only (data saver)", on: "On", off: "Off",
     audioOnlyOn: "Audio-only is on; you neither send nor receive video.",
     audioOnlyOff: "Audio-only is off.",
@@ -1437,6 +1437,7 @@ function layout() {
   if (localTile && localTile.classList.contains("pip")) clampPip(localTile);
   $("waiting").style.display =
     (remotes === 0 && document.body.classList.contains("incall")) ? "flex" : "none";
+  if (localTile) syncButtons();
   var tiles = Array.prototype.slice.call(grid.querySelectorAll(".tile:not(.pip):not(.pip-remote)"));
   tiles.sort(function (a, b) {
     return (a.classList.contains("local") ? 1 : 0) - (b.classList.contains("local") ? 1 : 0);
@@ -1777,13 +1778,13 @@ function syncButtons() {
   var a = track("audio"), v = track("video");
   $("micBtn").className = micPublish && a && a.enabled ? "" : "off";
   $("micBtn").setAttribute("aria-pressed", micPublish && a && a.enabled ? "true" : "false");
-  // دکمه‌ی دوربین داخل اتاق = «بقیه ببینن یا نبینن»؛ پیش‌نمایش خودت جداست.
-  var visible = !!(camPublish && v && v.readyState === "live" && !audioOnly);
-  $("camBtn").className = visible ? "" : "off";
-  $("camBtn").setAttribute("aria-pressed", visible ? "true" : "false");
-  $("camBtn").setAttribute("aria-label", t(visible ? "seenByOthers" : "hiddenFromOthers"));
+  // دکمه‌ی دوربین ساده است: خاموش یعنی نه ارسال، نه پیش‌نمایش خودت.
+  var camOn = !!(camPublish && v && v.readyState === "live" && v.enabled && !audioOnly);
+  $("camBtn").className = camOn ? "" : "off";
+  $("camBtn").setAttribute("aria-pressed", camOn ? "true" : "false");
+  $("camBtn").setAttribute("aria-label", t("camera"));
   var camLabel = $("camBtn").querySelector("small");
-  if (camLabel) camLabel.textContent = t(visible ? "seenByOthers" : "hiddenFromOthers");
+  if (camLabel) camLabel.textContent = t("camShort");
   if (localEmpty) localEmpty.style.display =
     v && v.readyState === "live" && v.enabled ? "none" : "flex";
   var flipBtn = $("flipBtn");
@@ -2087,7 +2088,7 @@ $("joinBtn").onclick = async function () {
   micPublish = !!(lobbyMicOn && lobbyAudio && lobbyAudio.readyState === "live");
   if (lobbyAudio) lobbyAudio.enabled = micPublish;
   camPublish = !!(lobbyCamOn && lobbyVideo && lobbyVideo.readyState === "live");
-  if (lobbyVideo && lobbyVideo.readyState === "live") lobbyVideo.enabled = true;
+  if (lobbyVideo && lobbyVideo.readyState === "live") lobbyVideo.enabled = camPublish;
   document.body.classList.add("incall");
   $("joinBox").hidden = true;
   $("grid").hidden = false;
@@ -2106,16 +2107,17 @@ async function toggleKind(kind) {
   if (kind === "video" && audioOnly) { setAudioOnly(false); return; }
   var tr = track(kind);
   if (kind === "video" && tr && tr.readyState === "live") {
-    // کنترل حریم داخل اتاق: پنهان کردن فقط ارسال به بقیه را قطع می‌کند
-    // (sender بدون track) و پیش‌نمایش محلی روشن می‌ماند.
-    tr.enabled = true;
-    if (camPublish) {
+    // خاموش کردن دوربین هم ارسال به بقیه را قطع می‌کند هم پیش‌نمایش خودت را
+    // (آواتار می‌بینی)؛ روشن کردن هر دو را برمی‌گرداند.
+    if (camPublish && tr.enabled) {
       camPublish = false; camWasOn = false;
+      tr.enabled = false;
       if (senders.video) senders.video.replaceTrack(null).catch(function () {});
-      syncButtons(); sendState(); setStatus(t("nowHidden"));
+      syncButtons(); sendState(); setStatus("");
     } else {
       camPublish = true; camWasOn = true;
-      syncButtons(); sendState(); setStatus(t("nowVisible"));
+      tr.enabled = true;
+      syncButtons(); sendState(); setStatus("");
       if (pc && sessionId) {
         if (videoPublished && senders.video) {
           senders.video.replaceTrack(tr).catch(function () {
@@ -2295,12 +2297,13 @@ $("lobbyFlipBtn").onclick = function () { flipCamera(); };
 function setAudioOnly(on) {
   audioOnly = on;
   var v = track("video");
-  // فقط صدا هم ارسال تصویر را قطع می‌کند ولی پیش‌نمایش محلی می‌ماند.
+  // فقط صدا: تصویر نه ارسال می‌شود نه پیش‌نمایشش می‌ماند؛ برگشت، وضعیت قبلی را برمی‌گرداند.
   if (on) {
     camWasOn = camPublish;
+    if (v) v.enabled = false;
     if (senders.video) senders.video.replaceTrack(null).catch(function () {});
   } else if (camWasOn && v && v.readyState === "live") {
-    camPublish = true;
+    camPublish = true; v.enabled = true;
     if (videoPublished && senders.video) {
       senders.video.replaceTrack(v).catch(function () {});
     } else if (pc && sessionId) {
