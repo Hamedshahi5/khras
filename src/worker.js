@@ -927,6 +927,9 @@ const PAGE = `<!doctype html>
   #grid.spotlight .tile .label { bottom:12px; }
   #grid[data-remotes="0"] .tile.local .label,
   #grid[data-remotes="1"] .tile.local:not(.pip) .label { display:none; }
+  /* برچسب اسم بالای دکمه‌ی چرخش باشد تا روی هم نیفتند */
+  .tile.local.expanded .label { bottom:calc(170px + env(safe-area-inset-bottom));
+                 inset-inline-start:16px; max-width:calc(100% - 32px); }
   .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--amber); }
   .dot.on { background:#ffb84d; } .dot.off { background:var(--red); }
   .tile .badges { position:absolute; z-index:2; top:calc(10px + env(safe-area-inset-top)); inset-inline-start:12px;
