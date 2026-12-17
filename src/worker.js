@@ -831,6 +831,17 @@ const PAGE = `<!doctype html>
   button.primary:disabled { opacity:.55; }
   #previewWrap { position:absolute; inset:0; overflow:hidden; background:#000; }
   #preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  #preview.rear { transform:none; }
+  .flipFab { position:absolute; z-index:6; width:48px; height:48px; padding:0; border-radius:50%;
+             display:flex; align-items:center; justify-content:center; color:var(--amber);
+             background:rgba(10,10,10,.72); border:1.5px solid rgba(255,184,77,.75);
+             box-shadow:0 8px 24px rgba(0,0,0,.6); backdrop-filter:blur(6px); }
+  .flipFab svg { width:24px; height:24px; }
+  .flipFab:disabled { opacity:.55; }
+  #lobbyFlipBtn { top:calc(74px + env(safe-area-inset-top)); inset-inline-end:16px; }
+  .tile.local .flipFab { top:calc(68px + env(safe-area-inset-top)); inset-inline-end:14px; width:48px; height:48px; }
+  .tile.local.pip .flipFab { width:38px; height:38px; top:6px; inset-inline-end:6px; }
+  .tile.local.pip .flipFab svg { width:20px; height:20px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
@@ -1027,6 +1038,7 @@ const PAGE = `<!doctype html>
   <section id="joinBox">
     <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
       <div id="previewEmpty"><span id="previewAvatar">؟</span></div></div>
+    <button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
     <div id="lobbyBar">
       <div id="lobbyToggles">
         <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
@@ -1095,7 +1107,6 @@ const PAGE = `<!doctype html>
     <div class="actions">
       <button id="shareBtn"><span data-i18n="share">لینک اتاق</span></button>
       <button id="screenBtn"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
-      <button id="flipBtn"><span data-i18n="flipCam">چرخوندن دوربین</span><span class="st" id="flipState"></span></button>
       <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
       <button id="lockBtn" hidden><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
       <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
@@ -1384,6 +1395,15 @@ function makeTile(name, isLocal) {
   var text = document.createElement("span"); text.textContent = name;
   label.appendChild(dot); label.appendChild(text);
   tile.appendChild(empty); tile.appendChild(video); tile.appendChild(badges); tile.appendChild(label);
+  if (isLocal) {
+    var flip = document.createElement("button");
+    flip.type = "button"; flip.className = "flipFab"; flip.id = "flipBtn";
+    flip.setAttribute("aria-label", t("flipCam")); flip.title = t("flipCam");
+    flip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg>';
+    flip.onclick = function () { flipCamera(); };
+    tile.appendChild(flip);
+    tile.classList.toggle("rear", facing !== "user");
+  }
   $("grid").appendChild(tile);
   return { tile: tile, video: video, dot: dot, empty: empty, badges: badges };
 }
@@ -1640,7 +1660,8 @@ var MEDIA_CONSTRAINTS = {
   video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: "user" }
 };
 async function getKind(kind) {
-  var c = {}; c[kind] = MEDIA_CONSTRAINTS[kind];
+  var c = {}; c[kind] = Object.assign({}, MEDIA_CONSTRAINTS[kind]);
+  if (kind === "video") c.video.facingMode = facing;
   var stream = await navigator.mediaDevices.getUserMedia(c);
   return stream.getTracks()[0];
 }
@@ -1686,7 +1707,6 @@ function syncMore() {
   sb.querySelector("span").textContent = screenStream ? t("screenStop") : t("screenShare");
   ab.classList.toggle("active", audioOnly);
   $("audioOnlyState").textContent = audioOnly ? t("on") : t("off");
-  $("flipState").textContent = facing === "user" ? t("frontCam") : t("backCam");
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
   $("lockState").textContent = roomLocked ? t("on") : t("off");
@@ -1907,6 +1927,7 @@ function syncLobby() {
   $("lobbyCamState").textContent = lobbyCamOn ? t("on") : t("off");
   var v = track("video");
   var showPreview = !!(lobbyCamOn && v && v.readyState === "live" && v.enabled);
+  $("lobbyFlipBtn").style.display = showPreview ? "flex" : "none";
   $("preview").style.display = showPreview ? "block" : "none";
   $("previewEmpty").style.display = showPreview ? "none" : "flex";
 }
@@ -2078,24 +2099,84 @@ function stopScreen() {
   setStatus(t("screenEnded"));
 }
 $("screenBtn").onclick = function () { toggleScreen(); };
-$("flipBtn").onclick = async function () {
+var flipBusy = false;
+function camSettings(tr) { try { return tr.getSettings ? tr.getSettings() : {}; } catch (e) { return {}; } }
+async function acquireCam(constraints) {
+  var stream = await navigator.mediaDevices.getUserMedia({ video: Object.assign(
+    { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, constraints) });
+  return stream.getVideoTracks()[0] || null;
+}
+async function flipCamera() {
+  if (flipBusy) return;
   var current = track("video");
-  if (!current) { setStatus(t("flipFailed")); return; }
+  if (!current || current.readyState !== "live") { setStatus(t("flipFailed")); return; }
+  flipBusy = true;
+  var btns = document.querySelectorAll(".flipFab");
+  btns.forEach(function (b) { b.disabled = true; });
+  var wasEnabled = current.enabled;
+  var curId = camSettings(current).deviceId || "";
   var next = facing === "user" ? "environment" : "user";
-  var stream;
+  // نامزدها: اول دوربین دیگری با شناسه‌ی دقیق (facingMode پیشنهادی روی خیلی
+  // گوشی‌ها همان دوربین قبلی را برمی‌گرداند و چرخش بی‌اثر می‌شد)، بعد جهت دقیق.
+  var attempts = [];
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: {
-      width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: { ideal: next } } });
-  } catch (e) { setStatus(t("flipFailed")); return; }
-  var fresh = stream.getVideoTracks()[0];
-  if (!fresh) { setStatus(t("flipFailed")); return; }
-  fresh.enabled = current.enabled && !audioOnly;
-  localStream.removeTrack(current);
-  current.stop();
-  localStream.addTrack(fresh);
+    var devs = (await navigator.mediaDevices.enumerateDevices())
+      .filter(function (d) { return d.kind === "videoinput" && d.deviceId && d.deviceId !== curId; });
+    var wantBack = next === "environment";
+    devs.sort(function (a, b) {
+      var score = function (d) {
+        var l = (d.label || "").toLowerCase();
+        var back = /back|rear|environment|world/.test(l), front = /front|user|facetime|selfie/.test(l);
+        return (wantBack ? back : front) ? 0 : 1;
+      };
+      return score(a) - score(b);
+    });
+    devs.forEach(function (d) { attempts.push({ deviceId: { exact: d.deviceId } }); });
+  } catch (e) {}
+  attempts.push({ facingMode: { exact: next } });
+  var fresh = null, stoppedCurrent = false;
+  for (var round = 0; round < 2 && !fresh; round++) {
+    for (var i = 0; i < attempts.length && !fresh; i++) {
+      try {
+        var cand = await acquireCam(attempts[i]);
+        if (!cand) continue;
+        var cid = camSettings(cand).deviceId || "";
+        if (cid && curId && cid === curId) { cand.stop(); continue; }
+        fresh = cand;
+      } catch (e) { /* دوربین مشغول/ناسازگار؛ تلاش بعدی */ }
+    }
+    if (!fresh && !stoppedCurrent) {
+      // بعضی گوشی‌ها تا دوربین فعلی آزاد نشود دوربین دوم را نمی‌دهند.
+      current.stop(); stoppedCurrent = true;
+    }
+  }
+  if (!fresh) {
+    // برگرداندن دوربین قبلی تا تصویر از دست نرود.
+    try { fresh = await acquireCam(curId ? { deviceId: { exact: curId } } : { facingMode: facing }); }
+    catch (e) { try { fresh = await acquireCam({ facingMode: { ideal: facing } }); } catch (e2) {} }
+    if (fresh) {
+      next = facing;
+      setStatus(t("flipFailed"));
+    }
+  }
+  if (!fresh) {
+    if (localStream) localStream.removeTrack(current);
+    setStatus(t("flipFailed"));
+    flipBusy = false;
+    btns.forEach(function (b) { b.disabled = false; });
+    syncButtons(); syncLobby();
+    return;
+  }
+  var actual = camSettings(fresh).facingMode;
+  if (actual === "user" || actual === "environment") next = actual;
+  fresh.enabled = wasEnabled && !audioOnly;
+  if (localStream) { localStream.removeTrack(current); localStream.addTrack(fresh); }
+  if (!stoppedCurrent) current.stop();
   facing = next;
   if (localTile) localTile.classList.toggle("rear", facing !== "user");
+  $("preview").classList.toggle("rear", facing !== "user");
   if (localVideo) { localVideo.srcObject = localStream; localVideo.play().catch(function () {}); }
+  if (!$("joinBox").hidden) { $("preview").srcObject = localStream; $("preview").play().catch(function () {}); }
   if (senders.video) {
     try { await senders.video.replaceTrack(fresh); }
     catch (e) {
@@ -2103,8 +2184,11 @@ $("flipBtn").onclick = async function () {
         .catch(function () { setStatus(t("publishFailed")); });
     }
   }
-  syncButtons(); sendState();
-};
+  flipBusy = false;
+  btns.forEach(function (b) { b.disabled = false; });
+  syncButtons(); syncLobby(); sendState();
+}
+$("lobbyFlipBtn").onclick = function () { flipCamera(); };
 function setAudioOnly(on) {
   audioOnly = on;
   var v = track("video");
