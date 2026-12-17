@@ -1,7 +1,7 @@
 // تست زنده‌ی نسخه‌ی SFU: صفحه، حضور در اتاق، و endpointهای پروکسی SFU.
 // صدا/تصویر واقعی فقط با گوشی واقعی تست می‌شود؛ اینجا تا مرز SDP جعلی جلو می‌رویم.
 const base = process.argv[2] || "https://tamas.example.workers.dev";
-const room = "TEST" + Math.random().toString(36).slice(2, 8).toUpperCase();
+const room = "TEST" + Math.random().toString(36).slice(2, 10).toUpperCase();
 const wsBase = base.replace(/^http/, "ws");
 const timeout = setTimeout(() => { console.error("TIMEOUT"); process.exit(1); }, 90000);
 
@@ -23,7 +23,7 @@ function client(name) {
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "join", name }));
       resolve({
-        ws,
+        ws, inbox,
         waitFor: (pred) => inbox.find(pred)
           ? Promise.resolve(inbox.find(pred))
           : new Promise((r) => waiters.push({ pred, resolve: r })),
@@ -33,10 +33,12 @@ function client(name) {
 }
 
 async function api(path, body) {
+  const { token, ...rest } = body;
   const res = await fetch(base + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json",
+               ...(token ? { Authorization: "Bearer " + token } : {}) },
+    body: JSON.stringify(rest),
   });
   let data = null;
   try { data = await res.json(); } catch (e) {}
@@ -68,26 +70,27 @@ const pub = await api("/api/publish", {
   ...authA,
   sessionId: session.data?.sessionId,
   sessionDescription: { type: "offer", sdp: "v=0\r\nfake-sdp\r\n" },
-  tracks: [{ mid: "0", trackName: welcomeA.id + "-audio" }],
+  tracks: [{ mid: "0", slot: "audio" }],
 });
 console.log("publish fake SDP status (expect SFU error, not 500):", pub.status,
             "| errorCode:", pub.data?.errorCode || pub.data?.error || "-");
 
-// انتشارِ اعلام‌شده به بقیه می‌رسد؟
+// پیام published جعلی از مرورگر نباید اعلام شود (نام track را سرور می‌سازد).
 a.ws.send(JSON.stringify({
   type: "published",
-  sessionId: session.data?.sessionId,
-  tracks: [{ trackName: welcomeA.id + "-audio", kind: "audio" }],
+  sessionId: "fakesession123",
+  tracks: [{ trackName: "evil-audio", kind: "audio" }],
 }));
-const published = await b.waitFor((m) => m.type === "peer-published");
-console.log("B saw peer-published tracks:", published.peer.tracks.length);
+await new Promise((r) => setTimeout(r, 800));
+console.log("fake published ignored (expect true):",
+  !b.inbox?.some((m) => m.type === "peer-published"));
 
 const sub = await api("/api/subscribe", {
   room, id: welcomeB.id, token: welcomeB.token,
   sessionId: session.data?.sessionId,
   tracks: [{ sessionId: "nonexistent-session", trackName: "nope-audio" }],
 });
-console.log("subscribe fake track status (expect SFU error, not 500):", sub.status,
+console.log("subscribe fake track status (expect 403, session-locked):", sub.status,
             "| errorCode:", sub.data?.errorCode || sub.data?.error || "-");
 
 b.ws.close();
