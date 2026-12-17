@@ -843,7 +843,7 @@ const PAGE = `<!doctype html>
   .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
   #grid[data-remotes="0"] .tile.local .flipFab,
   .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
-  .tile.local.pip .flipFab { width:44px; height:44px; bottom:6px; inset-inline-end:6px; }
+  .tile.local.pip .flipFab { width:38px; height:38px; bottom:6px; inset-inline-end:6px; }
   .tile.local.pip .flipFab svg { width:22px; height:22px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
@@ -906,7 +906,16 @@ const PAGE = `<!doctype html>
               box-shadow:0 8px 28px rgba(0,0,0,.65);
               touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none; }
   .tile.local.pip.dragging, .tile.pip-remote.dragging { cursor:grabbing; }
-  .tile.local.pip .label, .tile.pip-remote .label { display:none; }
+  .tile.local.pip .label, .tile.pip-remote .label { display:flex; bottom:6px; inset-inline-start:6px;
+              padding:3px 8px; font-size:10.5px; max-width:calc(100% - 50px); z-index:5; }
+  .tile.pip-remote .label, .tile.last-row.pip-remote .label { bottom:6px; max-width:calc(100% - 12px); }
+  .tile.local.pip .label { bottom:50px; max-width:calc(100% - 12px); }
+  .pipResize { display:none; position:absolute; z-index:6; top:0; left:0; width:34px; height:34px;
+              cursor:nwse-resize; touch-action:none; }
+  .pipResize::before { content:""; position:absolute; top:7px; left:7px; width:14px; height:14px;
+              border-top:3px solid rgba(255,184,77,.9); border-left:3px solid rgba(255,184,77,.9);
+              border-top-left-radius:8px; filter:drop-shadow(0 1px 3px rgba(0,0,0,.8)); }
+  .tile.local.pip .pipResize, .tile.pip-remote .pipResize { display:block; }
   .tile.local.pip .empty span, .tile.pip-remote .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
   .tile.local.expanded { position:fixed; inset:0; z-index:14; }
   .tile.local.expanded .flipFab,
@@ -1359,7 +1368,9 @@ var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyRea
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var unread = 0;
 var toastTimer = null;
-var pipPos = null, selfExpanded = false;
+var pipPos = null, selfExpanded = false, pipWidth = 104;
+function pipMinW(){return 72;} function pipMaxW(){return Math.max(120, Math.min(220, Math.floor(innerWidth*0.58)));}
+function applyPipSize(tile){ if(tile&&(tile.classList.contains('pip')||tile.classList.contains('pip-remote'))) tile.style.width=Math.min(pipMaxW(),Math.max(pipMinW(),pipWidth))+'px'; }
 function clampPip(tile) {
   if (!tile || !pipPos) return;
   var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
@@ -1370,10 +1381,30 @@ function clampPip(tile) {
 }
 function clearPipPos(tile) {
   if (!tile) return;
-  tile.style.left = tile.style.top = tile.style.right = tile.style.bottom = "";
+  tile.style.left = tile.style.top = tile.style.right = tile.style.bottom = tile.style.width = "";
 }
 function attachPip(tile, isLocal) {
+  var grip = document.createElement("div"); grip.className = "pipResize"; grip.setAttribute("aria-hidden","true");
+  tile.appendChild(grip);
+  grip.addEventListener("pointerdown", function (e) {
+    if (!(tile.classList.contains("pip") || tile.classList.contains("pip-remote"))) return;
+    e.stopPropagation(); e.preventDefault();
+    var sx=e.clientX, sy=e.clientY, sw=tile.offsetWidth||pipWidth;
+    try{grip.setPointerCapture(e.pointerId);}catch(err){}
+    function mv(ev){ pipWidth=Math.min(pipMaxW(),Math.max(pipMinW(), sw - ((ev.clientX-sx)+(ev.clientY-sy))/1.4)); applyPipSize(tile); clampPip(tile); }
+    function up2(){ grip.removeEventListener("pointermove",mv); grip.removeEventListener("pointerup",up2); grip.removeEventListener("pointercancel",up2); }
+    grip.addEventListener("pointermove",mv); grip.addEventListener("pointerup",up2); grip.addEventListener("pointercancel",up2);
+  });
+  var pointers = new Map(), pinchStart = null;
   tile.addEventListener("pointerdown", function (e) {
+    var small0 = tile.classList.contains("pip") || tile.classList.contains("pip-remote");
+    if (small0) {
+      pointers.set(e.pointerId, {x:e.clientX,y:e.clientY});
+      if (pointers.size===2) {
+        var pts=[...pointers.values()];
+        pinchStart={d:Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y), w:tile.offsetWidth||pipWidth};
+      }
+    }
     var small = tile.classList.contains("pip") || tile.classList.contains("pip-remote");
     if (!small && !(isLocal && (selfExpanded || peers.size >= 3))) return;
     if (e.target.closest("button")) return;
@@ -1382,6 +1413,13 @@ function attachPip(tile, isLocal) {
     var moved = false;
     try { tile.setPointerCapture(e.pointerId); } catch (err) {}
     function move(ev) {
+      if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
+      if (pinchStart && pointers.size>=2) {
+        var pts=[...pointers.values()];
+        var d=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+        if (pinchStart.d>0) { pipWidth=Math.min(pipMaxW(),Math.max(pipMinW(), pinchStart.w*d/pinchStart.d)); applyPipSize(tile); clampPip(tile); }
+        moved=true; ev.preventDefault(); return;
+      }
       var dx = ev.clientX - startX, dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) < 7) return;
       if (!small) return;
@@ -1392,6 +1430,7 @@ function attachPip(tile, isLocal) {
       ev.preventDefault();
     }
     function up(ev) {
+      pointers.delete(ev.pointerId); if (pointers.size<2) pinchStart=null;
       tile.removeEventListener("pointermove", move);
       tile.removeEventListener("pointerup", up);
       tile.removeEventListener("pointercancel", up);
@@ -1442,9 +1481,9 @@ function layout() {
   }
   peers.forEach(function (entry) {
     entry.tile.classList.toggle("pip-remote", swap);
-    if (swap) clampPip(entry.tile); else clearPipPos(entry.tile);
+    if (swap) { applyPipSize(entry.tile); clampPip(entry.tile); } else clearPipPos(entry.tile);
   });
-  if (localTile && localTile.classList.contains("pip")) clampPip(localTile);
+  if (localTile && localTile.classList.contains("pip")) { applyPipSize(localTile); clampPip(localTile); }
   $("waiting").style.display =
     (remotes === 0 && document.body.classList.contains("incall")) ? "flex" : "none";
   if (localTile) syncButtons();
