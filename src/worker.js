@@ -1000,15 +1000,20 @@ const PAGE = `<!doctype html>
   .actions button .st { margin-inline-start:auto; font-size:12.5px; color:var(--mist); font-weight:600; }
   .actions button.active .st { color:var(--amber); }
   #chatSheet .sheet { text-align:start; display:flex; flex-direction:column; height:min(72dvh,560px); }
-  #chatList { flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:6px 2px 12px; }
+  /* جهت لیست ثابت است تا جای پیام‌ها در فارسی و انگلیسی یکی باشد:
+     پیام خودم همیشه راست، بقیه همیشه چپ */
+  #chatList { flex:1 1 auto; min-height:0; overflow-y:auto; display:flex; flex-direction:column;
+              gap:8px; padding:6px 2px 16px; direction:ltr; }
   .msg { max-width:82%; background:#181818; border:1px solid var(--line); border-radius:16px;
-         padding:8px 13px; align-self:flex-start; }
+         padding:8px 13px; align-self:flex-start; text-align:left; }
   .msg.me { align-self:flex-end; background:rgba(255,184,77,.14); border-color:rgba(255,184,77,.45); }
+  html[lang="fa"] .msg { text-align:right; }
   .msg .who { font-size:11.5px; color:var(--amber); font-weight:700; margin-bottom:2px; }
-  .msg .txt { font-size:14.5px; line-height:1.8; white-space:pre-wrap; word-break:break-word; }
+  .msg .txt { font-size:14.5px; line-height:1.8; white-space:pre-wrap; word-break:break-word;
+              unicode-bidi:plaintext; }
   #chatEmpty { color:var(--mist); text-align:center; margin:auto; font-size:13.5px; line-height:1.9; }
-  #chatRow { display:flex; gap:8px; align-items:center; }
-  #chatInput { margin:0; flex:1; }
+  #chatRow { display:flex; gap:8px; align-items:center; flex:none; padding-top:8px; }
+  #chatInput { margin:0; flex:1; min-width:0; }
   #chatSend { background:var(--amber); color:var(--amber-ink); font-weight:800; border-radius:14px;
               padding:14px 20px; flex:none; }
   #reactBar { position:fixed; z-index:45; inset-inline:0; bottom:calc(92px + env(safe-area-inset-bottom));
@@ -2352,9 +2357,24 @@ function sendChat() {
 }
 $("chatSend").onclick = sendChat;
 $("chatInput").addEventListener("keydown", function (e) { if (e.key === "Enter") sendChat(); });
+function fitChatSheet() {
+  // با باز شدن کیبورد، شیت بالای کیبورد می‌نشیند و آخرین پیام پنهان نمی‌ماند
+  var sheet = $("chatSheet").querySelector(".sheet");
+  var vv = window.visualViewport;
+  if (!vv) { sheet.style.height = ""; sheet.style.bottom = ""; return; }
+  sheet.style.height = Math.min(vv.height * 0.92, 560) + "px";
+  sheet.style.bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop) + "px";
+  var list = $("chatList"); list.scrollTop = list.scrollHeight;
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", function () {
+    if (!$("chatSheet").hidden) fitChatSheet();
+  });
+}
 $("chatBtn").onclick = function () {
   $("chatSheet").hidden = false;
   unread = 0; $("chatUnread").classList.remove("show");
+  fitChatSheet();
   var list = $("chatList"); list.scrollTop = list.scrollHeight;
   setTimeout(function () { $("chatInput").focus(); }, 250);
 };
