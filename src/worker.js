@@ -840,7 +840,8 @@ const PAGE = `<!doctype html>
   .flipFab:disabled { opacity:.55; }
   #lobbyFlipBtn { bottom:calc(252px + env(safe-area-inset-bottom)); inset-inline-end:16px; width:52px; height:52px; }
   .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
-  #grid[data-remotes="0"] .tile.local .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
+  #grid[data-remotes="0"] .tile.local .flipFab,
+  .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
   .tile.local.pip .flipFab { width:44px; height:44px; bottom:6px; inset-inline-end:6px; }
   .tile.local.pip .flipFab svg { width:22px; height:22px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
@@ -898,12 +899,16 @@ const PAGE = `<!doctype html>
   .tile.local video { transform:scaleX(-1); }
   .tile.local.rear video { transform:none; }
   .tile.local { order:99; }
-  .tile.local.pip { position:fixed; z-index:15; width:104px; aspect-ratio:3/4;
+  .tile.local.pip, .tile.pip-remote { position:fixed; z-index:15; width:104px; aspect-ratio:3/4;
               inset-inline-end:14px; bottom:calc(108px + env(safe-area-inset-bottom));
               border-radius:18px; border:1.5px solid rgba(255,184,77,.75);
-              box-shadow:0 8px 28px rgba(0,0,0,.65); }
-  .tile.local.pip .label { display:none; }
-  .tile.local.pip .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
+              box-shadow:0 8px 28px rgba(0,0,0,.65);
+              touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none; }
+  .tile.local.pip.dragging, .tile.pip-remote.dragging { cursor:grabbing; }
+  .tile.local.pip .label, .tile.pip-remote .label { display:none; }
+  .tile.local.pip .empty span, .tile.pip-remote .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
+  .tile.local.expanded { position:fixed; inset:0; z-index:14; }
+  .tile.local.expanded .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); }
   .tile .empty { position:absolute; inset:0; z-index:1; display:flex; align-items:center; justify-content:center;
               background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   .tile .empty span { width:96px; height:96px; border-radius:50%; border:3px solid var(--amber);
@@ -1344,6 +1349,65 @@ var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyRea
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var unread = 0;
 var toastTimer = null;
+var pipPos = null, selfExpanded = false;
+function clampPip(tile) {
+  if (!tile || !pipPos) return;
+  var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
+  pipPos.x = Math.min(Math.max(8, pipPos.x), Math.max(8, innerWidth - w - 8));
+  pipPos.y = Math.min(Math.max(8, pipPos.y), Math.max(8, innerHeight - h - 8));
+  tile.style.left = pipPos.x + "px"; tile.style.top = pipPos.y + "px";
+  tile.style.right = "auto"; tile.style.bottom = "auto";
+}
+function clearPipPos(tile) {
+  if (!tile) return;
+  tile.style.left = tile.style.top = tile.style.right = tile.style.bottom = "";
+}
+function attachPip(tile, isLocal) {
+  tile.addEventListener("pointerdown", function (e) {
+    var small = tile.classList.contains("pip") || tile.classList.contains("pip-remote");
+    if (!small && !(isLocal && (selfExpanded || peers.size >= 3))) return;
+    if (e.target.closest("button")) return;
+    var rect = tile.getBoundingClientRect();
+    var startX = e.clientX, startY = e.clientY, origX = rect.left, origY = rect.top;
+    var moved = false;
+    try { tile.setPointerCapture(e.pointerId); } catch (err) {}
+    function move(ev) {
+      var dx = ev.clientX - startX, dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 7) return;
+      if (!small) return;
+      moved = true;
+      tile.classList.add("dragging");
+      pipPos = { x: origX + dx, y: origY + dy };
+      clampPip(tile);
+      ev.preventDefault();
+    }
+    function up(ev) {
+      tile.removeEventListener("pointermove", move);
+      tile.removeEventListener("pointerup", up);
+      tile.removeEventListener("pointercancel", up);
+      tile.classList.remove("dragging");
+      if (moved && pipPos) {
+        var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
+        if (pipPos.x < 56) pipPos.x = 14;
+        else if (pipPos.x > innerWidth - w - 56) pipPos.x = innerWidth - w - 14;
+        var dockTop = innerHeight - h - 108;
+        if (pipPos.y > dockTop - 40) pipPos.y = Math.max(8, dockTop);
+        if (pipPos.y < 72) pipPos.y = 72;
+        clampPip(tile);
+      } else if (!moved && peers.size >= 1) {
+        selfExpanded = !selfExpanded;
+        layout();
+      }
+    }
+    tile.addEventListener("pointermove", move);
+    tile.addEventListener("pointerup", up);
+    tile.addEventListener("pointercancel", up);
+  });
+}
+addEventListener("resize", function () {
+  var small = document.querySelector(".tile.pip, .tile.pip-remote");
+  if (small) clampPip(small);
+});
 function setStatus(text, quiet) {
   $("status").textContent = text;
   if (quiet || !document.body.classList.contains("incall")) return;
@@ -1360,10 +1424,20 @@ function layout() {
   grid.classList.toggle("spotlight", !!spot);
   var inGrid = remotes >= 3 && !spot;
   grid.dataset.cols = inGrid ? "2" : "1";
-  if (localTile) localTile.classList.toggle("pip", remotes >= 1 && !inGrid && !spot);
+  var swap = selfExpanded && remotes === 1 && !spot;
+  if (localTile) {
+    localTile.classList.toggle("pip", remotes >= 1 && !inGrid && !spot && !swap);
+    localTile.classList.toggle("expanded", selfExpanded && (inGrid || !!spot));
+    if (!localTile.classList.contains("pip")) clearPipPos(localTile);
+  }
+  peers.forEach(function (entry) {
+    entry.tile.classList.toggle("pip-remote", swap);
+    if (swap) clampPip(entry.tile); else clearPipPos(entry.tile);
+  });
+  if (localTile && localTile.classList.contains("pip")) clampPip(localTile);
   $("waiting").style.display =
     (remotes === 0 && document.body.classList.contains("incall")) ? "flex" : "none";
-  var tiles = Array.prototype.slice.call(grid.querySelectorAll(".tile:not(.pip)"));
+  var tiles = Array.prototype.slice.call(grid.querySelectorAll(".tile:not(.pip):not(.pip-remote)"));
   tiles.sort(function (a, b) {
     return (a.classList.contains("local") ? 1 : 0) - (b.classList.contains("local") ? 1 : 0);
   });
@@ -1412,6 +1486,7 @@ function makeTile(name, isLocal) {
     tile.appendChild(flip);
     tile.classList.toggle("rear", facing !== "user");
   }
+  attachPip(tile, isLocal);
   $("grid").appendChild(tile);
   return { tile: tile, video: video, dot: dot, empty: empty, badges: badges };
 }
