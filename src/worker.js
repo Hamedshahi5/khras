@@ -1215,7 +1215,7 @@ var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
-var lobbyMicOn = true, camPublish = false, videoPublished = false, lobbyReady = null;
+var lobbyMicOn = true, lobbyCamOn = true, camPublish = true, videoPublished = false, lobbyReady = null, lobbyCamBusy = false;
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var unread = 0;
 var toastTimer = null;
@@ -1722,17 +1722,50 @@ function connectWs(isReconnect) {
 function syncLobby() {
   $("lobbyMic").classList.toggle("active", lobbyMicOn);
   $("lobbyMicState").textContent = lobbyMicOn ? t("on") : t("off");
-  $("lobbyCam").classList.toggle("active", camPublish);
-  $("lobbyCamState").textContent = camPublish ? t("on") : t("off");
+  $("lobbyCam").classList.toggle("active", lobbyCamOn);
+  $("lobbyCamState").textContent = lobbyCamOn ? t("on") : t("off");
   var v = track("video");
-  $("previewEmpty").style.display = v ? "none" : "flex";
+  var showPreview = !!(lobbyCamOn && v && v.readyState === "live" && v.enabled);
+  $("preview").style.display = showPreview ? "block" : "none";
+  $("previewEmpty").style.display = showPreview ? "none" : "flex";
 }
 $("lobbyMic").onclick = function () {
   lobbyMicOn = !lobbyMicOn;
   var a = track("audio"); if (a) a.enabled = lobbyMicOn;
   syncLobby();
 };
-$("lobbyCam").onclick = function () { camPublish = !camPublish; syncLobby(); };
+$("lobbyCam").onclick = async function () {
+  if (lobbyCamBusy) return;
+  lobbyCamBusy = true;
+  try {
+    if (lobbyReady) await lobbyReady;
+    if (lobbyCamOn) {
+      // خاموش: ترک واقعاً متوقف و حذف می‌شود تا پیش‌نمایش برود و چیزی منتشر نشود.
+      lobbyCamOn = false; camPublish = false; camWasOn = false;
+      var v = track("video");
+      if (v) { v.stop(); if (localStream) localStream.removeTrack(v); }
+      $("preview").srcObject = localStream;
+    } else {
+      // روشن: اجازه/ترک تازه گرفته می‌شود و پیش‌نمایش برمی‌گردد؛ ورود با همین وضعیت منتشر می‌کند.
+      setStatus(t("openingCam"));
+      var fresh = await getKind("video");
+      if (!localStream) localStream = new MediaStream();
+      var old = track("video"); if (old) { old.stop(); localStream.removeTrack(old); }
+      fresh.enabled = true;
+      localStream.addTrack(fresh);
+      lobbyCamOn = true; camPublish = true; camWasOn = true;
+      $("preview").srcObject = localStream;
+      $("preview").play().catch(function () {});
+      setStatus("");
+    }
+  } catch (e) {
+    lobbyCamOn = false; camPublish = false;
+    setStatus(mediaErrorText("video", e));
+  } finally {
+    lobbyCamBusy = false;
+    syncLobby();
+  }
+};
 // لابی پیش از ورود: پیش‌نمایش محلی + اجازه‌ی هم‌زمان میکروفون و دوربین (جدا از هم)؛
 // تصویر تا وقتی کاربر دوربین را روشن نکند منتشر نمی‌شود.
 lobbyReady = (async function () {
@@ -1741,7 +1774,7 @@ lobbyReady = (async function () {
   if (localStream && track("video")) {
     $("preview").srcObject = localStream;
     $("preview").play().catch(function () {});
-  }
+  } else { lobbyCamOn = false; camPublish = false; }
   syncLobby();
 })();
 $("joinBtn").onclick = async function () {
