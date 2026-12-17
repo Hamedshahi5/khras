@@ -843,8 +843,9 @@ const PAGE = `<!doctype html>
   .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
   #grid[data-remotes="0"] .tile.local .flipFab,
   .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
-  .tile.local.pip .flipFab { width:38px; height:38px; bottom:6px; inset-inline-end:6px; }
-  .tile.local.pip .flipFab svg { width:22px; height:22px; }
+  /* دکمه‌ی چرخش روی گوشه‌ی بیرونی کاشی کوچک است، نه داخل تصویر */
+  .tile.local.pip .flipFab { width:44px; height:44px; bottom:-16px; inset-inline-end:-16px; }
+  .tile.local.pip .flipFab svg { width:23px; height:23px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
@@ -902,33 +903,24 @@ const PAGE = `<!doctype html>
   .tile.local.rear video { transform:none; }
   .tile.local { order:99; }
   .tile.local.pip, .tile.pip-remote { position:fixed; z-index:15; width:104px; aspect-ratio:3/4;
-              inset-inline-end:14px; bottom:calc(108px + env(safe-area-inset-bottom));
+              overflow:visible;
+              inset-inline-end:44px; bottom:calc(170px + env(safe-area-inset-bottom));
               border-radius:18px; border:1.5px solid rgba(255,184,77,.75);
               box-shadow:0 8px 28px rgba(0,0,0,.65);
               touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none;
               container-type:inline-size; }
   .tile.local.pip.dragging, .tile.pip-remote.dragging { cursor:grabbing; }
-  /* اسم در تصویر کوچک وسط است: دوربین روشن پایینِ وسط، خاموش زیر آواتار */
-  .tile.local.pip .label, .tile.pip-remote .label { display:flex; bottom:6px;
-              left:50%; inset-inline-start:auto; transform:translateX(-50%);
-              justify-content:center; padding:3px 8px; font-size:10.5px;
-              max-width:calc(100% - 12px); z-index:5; }
+  /* اسم بیرون از تصویر کوچک، زیر آن و وسط است؛ هیچ‌وقت بریده نمی‌شود */
+  .tile.local.pip video, .tile.pip-remote video,
+  .tile.local.pip .empty, .tile.pip-remote .empty { border-radius:18px; }
+  .tile.local.pip .label, .tile.pip-remote .label { display:flex;
+              top:calc(100% + 26px); bottom:auto;
+              left:50%; right:auto; transform:translateX(-50%);
+              justify-content:center; padding:4px 10px; font-size:11.5px;
+              background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.35);
+              max-width:calc(100% + 72px); z-index:5; pointer-events:none; }
   .tile.local.pip .label span:last-child, .tile.pip-remote .label span:last-child {
               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
-  .tile.local.pip:has(.empty:not([style*="none"])) .label,
-  .tile.pip-remote:has(.empty:not([style*="none"])) .label {
-              top:calc(50% + 28px); bottom:auto; }
-  /* دکمه‌ی چرخش گوشه‌ی پایین است؛ اسمِ حالت ویدیو از آن فاصله می‌گیرد */
-  html[dir="rtl"] .tile.local.pip:has(.empty[style*="none"]) .label {
-              left:calc(50% + 20px); max-width:calc(100% - 56px); }
-  html[dir="ltr"] .tile.local.pip:has(.empty[style*="none"]) .label {
-              left:calc(50% - 20px); max-width:calc(100% - 56px); }
-  .tile.local.pip .label .dot, .tile.pip-remote .label .dot { display:none; }
-  /* در اندازه‌ی کوچک/پیش‌فرض اسم بالای دکمه‌ی چرخش و وسط می‌نشیند تا بریده نشود */
-  @container (max-width:130px) {
-    html[dir] .tile.local.pip:has(.empty[style*="none"]) .label {
-              left:50%; bottom:50px; max-width:calc(100% - 12px); }
-  }
   .pipResize { display:none; position:absolute; z-index:6; top:0; left:0; width:34px; height:34px;
               cursor:nwse-resize; touch-action:none; }
   .pipResize::before { content:""; position:absolute; top:7px; left:7px; width:14px; height:14px;
@@ -1405,8 +1397,9 @@ function applyPipSize(tile){ if(tile&&(tile.classList.contains('pip')||tile.clas
 function clampPip(tile) {
   if (!tile || !pipPos) return;
   var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
-  pipPos.x = Math.min(Math.max(8, pipPos.x), Math.max(8, innerWidth - w - 8));
-  pipPos.y = Math.min(Math.max(8, pipPos.y), Math.max(8, innerHeight - h - 8));
+  /* جا برای اسم زیر کاشی و دکمه‌ی چرخش گوشه‌ی بیرونی رزرو می‌شود */
+  pipPos.x = Math.min(Math.max(44, pipPos.x), Math.max(44, innerWidth - w - 44));
+  pipPos.y = Math.min(Math.max(72, pipPos.y), Math.max(72, innerHeight - h - 64));
   tile.style.left = pipPos.x + "px"; tile.style.top = pipPos.y + "px";
   tile.style.right = "auto"; tile.style.bottom = "auto";
 }
@@ -1422,7 +1415,7 @@ function attachPip(tile, isLocal) {
     e.stopPropagation(); e.preventDefault();
     var sx=e.clientX, sy=e.clientY, sw=tile.offsetWidth||pipWidth;
     try{grip.setPointerCapture(e.pointerId);}catch(err){}
-    function mv(ev){ pipWidth=Math.min(pipMaxW(),Math.max(pipMinW(), sw - ((ev.clientX-sx)+(ev.clientY-sy))/1.4)); applyPipSize(tile); clampPip(tile); }
+    function mv(ev){ pipWidth=Math.min(pipMaxW(),Math.max(pipMinW(), sw - ((ev.clientX-sx)+(ev.clientY-sy)))); applyPipSize(tile); clampPip(tile); }
     function up2(){ grip.removeEventListener("pointermove",mv); grip.removeEventListener("pointerup",up2); grip.removeEventListener("pointercancel",up2); }
     grip.addEventListener("pointermove",mv); grip.addEventListener("pointerup",up2); grip.addEventListener("pointercancel",up2);
   });
@@ -1468,10 +1461,10 @@ function attachPip(tile, isLocal) {
       tile.classList.remove("dragging");
       if (moved && pipPos) {
         var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
-        if (pipPos.x < 56) pipPos.x = 14;
-        else if (pipPos.x > innerWidth - w - 56) pipPos.x = innerWidth - w - 14;
-        var dockTop = innerHeight - h - 108;
-        if (pipPos.y > dockTop - 40) pipPos.y = Math.max(8, dockTop);
+        if (pipPos.x < 84) pipPos.x = 44;
+        else if (pipPos.x > innerWidth - w - 84) pipPos.x = innerWidth - w - 44;
+        var dockTop = innerHeight - h - 170;
+        if (pipPos.y > dockTop - 40) pipPos.y = Math.max(72, dockTop);
         if (pipPos.y < 72) pipPos.y = 72;
         clampPip(tile);
       } else if (!moved && peers.size >= 1) {
@@ -2283,7 +2276,7 @@ function stopScreen() {
   layout(); syncButtons(); sendState();
   setStatus(t("screenEnded"));
 }
-$("screenBtn").onclick = function () { toggleScreen(); };
+$("screenBtn").onclick = function () { $("moreSheet").hidden = true; toggleScreen(); };
 var flipBusy = false;
 function camSettings(tr) { try { return tr.getSettings ? tr.getSettings() : {}; } catch (e) { return {}; } }
 async function acquireCam(constraints) {
@@ -2399,7 +2392,7 @@ function setAudioOnly(on) {
   syncButtons(); sendState();
   setStatus(t(on ? "audioOnlyOn" : "audioOnlyOff"));
 }
-$("audioOnlyBtn").onclick = function () { setAudioOnly(!audioOnly); };
+$("audioOnlyBtn").onclick = function () { $("moreSheet").hidden = true; setAudioOnly(!audioOnly); };
 function addChat(msg, isHistory) {
   var list = $("chatList");
   var empty = $("chatEmpty");
