@@ -412,6 +412,33 @@ const PAGE = `<!doctype html>
   #controls button.off .icon-off { display:block; }
   #leaveBtn { background:var(--red) !important; color:#2b0a06 !important; }
   #leaveBtn small { color:#2b0a06 !important; font-weight:800; }
+  #toast { z-index:60; }
+  /* --- منوی اشتراک‌گذاری: شیت شناور پایین صفحه --- */
+  #shareSheet { position:fixed; inset:0; z-index:50; }
+  #shareSheet[hidden] { display:none; }
+  #shareSheet .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.62); }
+  #shareSheet .sheet { position:absolute; inset-inline:0; bottom:0; margin:0 auto;
+              width:100%; max-width:430px; background:#0d0d0d;
+              border:1px solid var(--line); border-bottom:0;
+              border-radius:28px 28px 0 0; padding:10px 22px calc(18px + env(safe-area-inset-bottom));
+              box-shadow:0 -14px 44px rgba(0,0,0,.7); text-align:center;
+              animation:sheetUp .28s cubic-bezier(.2,.9,.3,1); }
+  @keyframes sheetUp { from { transform:translateY(36px); opacity:.4; } }
+  #shareSheet .handle { width:44px; height:5px; border-radius:99px; background:#333; margin:2px auto 14px; }
+  #shareSheet h3 { margin:0 0 4px; font-size:18px; }
+  #shareSheet .hint { margin:0 0 16px; color:var(--mist); font-size:13.5px; }
+  #qrCanvas { background:#fff; border-radius:18px; padding:12px; width:216px; height:216px;
+              image-rendering:pixelated; }
+  #shareCode { margin:14px 0 4px; font-size:26px; font-weight:800; letter-spacing:4px;
+              color:var(--amber); direction:ltr; }
+  #shareSheet .codeLabel { color:var(--mist); font-size:12.5px; margin-bottom:16px; }
+  #shareSheet .actions { display:flex; flex-direction:column; gap:9px; }
+  #shareSheet .actions button { display:flex; align-items:center; justify-content:center; gap:9px;
+              width:100%; padding:14px; border-radius:16px; font-size:15px; font-weight:700;
+              background:#181818; border:1px solid var(--line); }
+  #shareSheet .actions button svg { width:20px; height:20px; flex:none; }
+  #shareSheet .actions button.amber { background:var(--amber); color:var(--amber-ink); border-color:var(--amber); }
+  #shareSheet .actions button.ghost { background:transparent; border-color:transparent; color:var(--mist); padding:10px; }
 </style>
 </head>
 <body>
@@ -440,6 +467,23 @@ const PAGE = `<!doctype html>
 </div>
 <div id="waiting"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span></div>
 <div id="toast" role="status"><span></span></div>
+<div id="shareSheet" hidden>
+  <div class="backdrop" id="shareBackdrop"></div>
+  <div class="sheet" role="dialog" aria-modal="true" data-i18n-aria="shareTitle" aria-label="دعوت به اتاق">
+    <div class="handle"></div>
+    <h3 data-i18n="shareTitle">دعوت به اتاق</h3>
+    <p class="hint" data-i18n="shareHint">کیو‌آر رو اسکن کنن، یا لینک و کد رو بفرست</p>
+    <canvas id="qrCanvas" width="216" height="216"></canvas>
+    <div id="shareCode"></div>
+    <div class="codeLabel" data-i18n="roomCode">کد اتاق</div>
+    <div class="actions">
+      <button id="nativeShareBtn" class="amber" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg><span data-i18n="nativeShare">اشتراک‌گذاری</span></button>
+      <button id="copyLinkBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span data-i18n="copyLink">کپی لینک</span></button>
+      <button id="copyCodeBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span data-i18n="copyCode">کپی کد اتاق</span></button>
+      <button id="closeShareBtn" class="ghost"><span data-i18n="close">بستن</span></button>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
@@ -469,7 +513,9 @@ var STRINGS = {
     wsClosed: "ارتباط با سرور قطع شد؛ صفحه رو تازه کن.",
     openingCam: "در حال باز کردن دوربین…", openingMic: "در حال باز کردن میکروفون…",
     publishFailed: "تصویرت باز شد ولی فرستادنش به بقیه نشد؛ صفحه رو تازه کن.",
-    linkCopied: "لینک کپی شد؛ بفرستش برای دوستات.", roomLink: "لینک اتاق:"
+    linkCopied: "لینک کپی شد؛ بفرستش برای دوستات.", roomLink: "لینک اتاق:",
+    shareTitle: "دعوت به اتاق", shareHint: "کیو‌آر رو اسکن کنن، یا لینک و کد رو بفرست",
+    copyLink: "کپی لینک", nativeShare: "اشتراک‌گذاری", close: "بستن"
   },
   en: {
     title: "Tamas — group call room", appName: "Tamas", tagline: "Our own group call room",
@@ -496,7 +542,9 @@ var STRINGS = {
     wsClosed: "Connection to the server was lost; refresh the page.",
     openingCam: "Opening camera…", openingMic: "Opening microphone…",
     publishFailed: "Your video opened but sending it to the others failed; refresh the page.",
-    linkCopied: "Link copied; send it to your friends.", roomLink: "Room link:"
+    linkCopied: "Link copied; send it to your friends.", roomLink: "Room link:",
+    shareTitle: "Invite to the room", shareHint: "Let them scan the QR, or send the link and code",
+    copyLink: "Copy link", nativeShare: "Share", close: "Close"
   }
 };
 var lang = "fa";
@@ -862,12 +910,225 @@ async function toggleKind(kind) {
 }
 $("micBtn").onclick = function () { toggleKind("audio"); };
 $("camBtn").onclick = function () { toggleKind("video"); };
-$("shareBtn").onclick = async function () {
-  var link = location.href;
-  if (navigator.share) { try { await navigator.share({ title: t("appName"), url: link }); return; } catch (e) {} }
-  try { await navigator.clipboard.writeText(link); setStatus(t("linkCopied")); }
-  catch (e) { prompt(t("roomLink"), link); }
+// --- سازنده‌ی کیو‌آر داخلی (حالت بایت، تصحیح خطای M، نسخه‌های ۱ تا ۱۰) ---
+// لینک اتاق هیچ‌وقت به سرویس بیرونی فرستاده نمی‌شود؛ کیو‌آر روی خود گوشی ساخته می‌شود.
+var QR_EC_PER_BLOCK = [10,16,26,18,24,16,18,22,22,26];       // نسخه‌ی ۱..۱۰، سطح M
+var QR_BLOCKS = [1,1,1,2,2,4,4,4,5,5];
+var QR_ALIGN = [[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50]];
+var QR_REMAINDER = [0,7,7,7,7,7,0,0,0,0];
+var GF_EXP = [], GF_LOG = [];
+(function () { var x = 1; for (var i = 0; i < 255; i++) { GF_EXP[i] = x; GF_LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; } })();
+function gfMul(a, b) { return a && b ? GF_EXP[(GF_LOG[a] + GF_LOG[b]) % 255] : 0; }
+function rsDivisor(deg) {
+  var res = []; for (var i = 0; i < deg - 1; i++) res.push(0); res.push(1);
+  var root = 1;
+  for (var i = 0; i < deg; i++) {
+    for (var j = 0; j < res.length; j++) {
+      res[j] = gfMul(res[j], root);
+      if (j + 1 < res.length) res[j] ^= res[j + 1];
+    }
+    root = gfMul(root, 2);
+  }
+  return res;
+}
+function rsRemainder(data, div) {
+  var res = div.map(function () { return 0; });
+  data.forEach(function (b) {
+    var factor = b ^ res.shift(); res.push(0);
+    div.forEach(function (coef, i) { res[i] ^= gfMul(coef, factor); });
+  });
+  return res;
+}
+function qrRawModules(ver) {
+  var result = (16 * ver + 128) * ver + 64;
+  if (ver >= 2) {
+    var numAlign = Math.floor(ver / 7) + 2;
+    result -= (25 * numAlign - 10) * numAlign - 55;
+    if (ver >= 7) result -= 36;
+  }
+  return result;
+}
+function qrMatrix(text) {
+  var bytes = Array.prototype.slice.call(new TextEncoder().encode(text));
+  var ver = 0, dataCw = 0;
+  for (var v = 1; v <= 10; v++) {
+    var totalCw = Math.floor(qrRawModules(v) / 8);
+    var dcw = totalCw - QR_EC_PER_BLOCK[v - 1] * QR_BLOCKS[v - 1];
+    var lenBits = v <= 9 ? 8 : 16;
+    if (4 + lenBits + bytes.length * 8 <= dcw * 8) { ver = v; dataCw = dcw; break; }
+  }
+  if (!ver) return null;
+  var bits = [];
+  function push(val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+  push(4, 4); push(bytes.length, ver <= 9 ? 8 : 16);
+  bytes.forEach(function (b) { push(b, 8); });
+  var cap = dataCw * 8;
+  push(0, Math.min(4, cap - bits.length));
+  while (bits.length % 8) bits.push(0);
+  for (var pad = 0xec; bits.length < cap; pad ^= 0xec ^ 0x11) push(pad, 8);
+  var data = [];
+  for (var i = 0; i < bits.length; i += 8) {
+    var byte = 0; for (var j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+    data.push(byte);
+  }
+  // بلوک‌ها و درهم‌تنیدن
+  var numBlocks = QR_BLOCKS[ver - 1], ecLen = QR_EC_PER_BLOCK[ver - 1];
+  var shortLen = Math.floor(dataCw / numBlocks), longCount = dataCw % numBlocks;
+  var div = rsDivisor(ecLen), blocks = [], k = 0;
+  for (var b = 0; b < numBlocks; b++) {
+    var len = shortLen + (b >= numBlocks - longCount ? 1 : 0);
+    var block = data.slice(k, k + len); k += len;
+    blocks.push({ data: block, ec: rsRemainder(block, div) });
+  }
+  var out = [];
+  var maxLen = Math.max.apply(null, blocks.map(function (x) { return x.data.length; }));
+  for (var i = 0; i < maxLen; i++) blocks.forEach(function (x) { if (i < x.data.length) out.push(x.data[i]); });
+  for (var i = 0; i < ecLen; i++) blocks.forEach(function (x) { out.push(x.ec[i]); });
+
+  var size = ver * 4 + 17;
+  var mod = [], fn = [];
+  for (var y = 0; y < size; y++) { mod.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+  function set(x, y, dark) { if (0 <= x && x < size && 0 <= y && y < size) { mod[y][x] = !!dark; fn[y][x] = true; } }
+  for (var i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  function finder(cx, cy) {
+    for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+      var d = Math.max(Math.abs(dx), Math.abs(dy));
+      set(cx + dx, cy + dy, d !== 2 && d !== 4);
+    }
+  }
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  var aligns = QR_ALIGN[ver - 1];
+  aligns.forEach(function (cy) { aligns.forEach(function (cx) {
+    var corner = (cx === aligns[0] && cy === aligns[0]) ||
+                 (cx === aligns[0] && cy === aligns[aligns.length - 1]) ||
+                 (cx === aligns[aligns.length - 1] && cy === aligns[0]);
+    if (corner) return;
+    for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++)
+      set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }); });
+  // رزرو اطلاعات قالب و ماژول تیره
+  for (var i = 0; i < 9; i++) { fn[8][i] = true; fn[i][8] = true; }
+  for (var i = 0; i < 8; i++) { fn[8][size - 1 - i] = true; fn[size - 1 - i][8] = true; }
+  set(8, size - 8, true);
+  if (ver >= 7) {
+    var rem = ver;
+    for (var i = 0; i < 12; i++) rem = (rem << 1) ^ (((rem >>> 11) & 1) * 0x1f25);
+    var vbits = (ver << 12) | rem;
+    for (var i = 0; i < 18; i++) {
+      var dark = ((vbits >>> i) & 1) !== 0;
+      set(size - 11 + (i % 3), Math.floor(i / 3), dark);
+      set(Math.floor(i / 3), size - 11 + (i % 3), dark);
+    }
+  }
+  // چیدن داده با ماسک انتخابی؛ هر ماسک معتبر است، بهترین را با جریمه‌ی ساده برمی‌داریم
+  var dataBits = [];
+  out.forEach(function (byte) { for (var i = 7; i >= 0; i--) dataBits.push((byte >>> i) & 1); });
+  for (var i = 0; i < QR_REMAINDER[ver - 1]; i++) dataBits.push(0);
+  function maskBit(mask, x, y) {
+    switch (mask) {
+      case 0: return (x + y) % 2 === 0;
+      case 1: return y % 2 === 0;
+      case 2: return x % 3 === 0;
+      case 3: return (x + y) % 3 === 0;
+      case 4: return (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0;
+      case 5: return (x * y) % 2 + (x * y) % 3 === 0;
+      case 6: return ((x * y) % 2 + (x * y) % 3) % 2 === 0;
+      default: return ((x + y) % 2 + (x * y) % 3) % 2 === 0;
+    }
+  }
+  function drawData(mask) {
+    var idx = 0;
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) {
+        for (var j = 0; j < 2; j++) {
+          var x = right - j;
+          var upward = ((right + 1) & 2) === 0;
+          var y = upward ? size - 1 - vert : vert;
+          if (!fn[y][x]) {
+            var dark = idx < dataBits.length ? dataBits[idx++] === 1 : false;
+            mod[y][x] = dark !== maskBit(mask, x, y);
+          }
+        }
+      }
+    }
+  }
+  function drawFormat(mask) {
+    var data = mask;  // سطح M = 00
+    var rem = data;
+    for (var i = 0; i < 10; i++) rem = (rem << 1) ^ (((rem >>> 9) & 1) * 0x537);
+    var bitsFmt = ((data << 10) | rem) ^ 0x5412;
+    function bit(i) { return ((bitsFmt >>> i) & 1) !== 0; }
+    for (var i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (var i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (var i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+    for (var i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+    set(8, size - 8, true);
+  }
+  function penalty() {
+    var score = 0, dark = 0;
+    for (var y = 0; y < size; y++) {
+      var run = 1;
+      for (var x = 0; x < size; x++) {
+        if (mod[y][x]) dark++;
+        if (x > 0 && mod[y][x] === mod[y][x - 1]) { run++; if (run === 5) score += 3; else if (run > 5) score++; }
+        else run = 1;
+        if (x > 0 && y > 0 && mod[y][x] === mod[y][x - 1] && mod[y][x] === mod[y - 1][x] && mod[y][x] === mod[y - 1][x - 1]) score += 3;
+      }
+    }
+    var total = size * size;
+    score += Math.floor(Math.abs(dark * 20 - total * 10) / total) * 10;
+    return score;
+  }
+  var bestMask = 0, bestScore = Infinity;
+  for (var mask = 0; mask < 8; mask++) {
+    drawData(mask); drawFormat(mask);
+    var sc = penalty();
+    if (sc < bestScore) { bestScore = sc; bestMask = mask; }
+  }
+  drawData(bestMask); drawFormat(bestMask);
+  return mod;
+}
+function drawQr(text) {
+  var canvas = $("qrCanvas"), ctx = canvas.getContext("2d");
+  var matrix = qrMatrix(text);
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!matrix) return;
+  var n = matrix.length, quiet = 4, cell = canvas.width / (n + quiet * 2);
+  ctx.fillStyle = "#000000";
+  for (var y = 0; y < n; y++) for (var x = 0; x < n; x++)
+    if (matrix[y][x]) ctx.fillRect((x + quiet) * cell, (y + quiet) * cell, Math.ceil(cell), Math.ceil(cell));
+}
+function copyText(text, doneMsg) {
+  function done() { setStatus(doneMsg); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+  } else fallback();
+  function fallback() {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) { prompt(t("roomLink"), text); }
+    ta.remove();
+  }
+}
+function openShare() {
+  $("shareCode").textContent = room;
+  $("nativeShareBtn").hidden = !navigator.share;
+  drawQr(location.href);
+  $("shareSheet").hidden = false;
+}
+function closeShare() { $("shareSheet").hidden = true; }
+$("shareBackdrop").onclick = closeShare;
+$("closeShareBtn").onclick = closeShare;
+document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeShare(); });
+$("copyLinkBtn").onclick = function () { copyText(location.href, t("copied")); };
+$("copyCodeBtn").onclick = function () { copyText(room, t("copied")); };
+$("nativeShareBtn").onclick = async function () {
+  try { await navigator.share({ title: t("appName"), url: location.href }); } catch (e) {}
 };
+$("shareBtn").onclick = openShare;
 $("leaveBtn").onclick = function () { location.reload(); };
 </script>
 </body>

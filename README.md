@@ -18,7 +18,7 @@
 
 | بخش | کارش |
 |---|---|
-| صفحه‌ی اتاق | فارسی/انگلیسی، سبک AMOLED (مشکی واقعی؛ ویدیو برجسته می‌شود و باتری گوشی‌های OLED کمتر مصرف می‌شود)، تمام‌صفحه با دکمه‌های شناور و تصویر خودت کوچک در گوشه |
+| صفحه‌ی اتاق | فارسی/انگلیسی، سبک AMOLED (مشکی واقعی؛ ویدیو برجسته می‌شود و باتری گوشی‌های OLED کمتر مصرف می‌شود)، تمام‌صفحه با دکمه‌های شناور و تصویر خودت کوچک در گوشه؛ منوی اشتراک‌گذاری داخل تماس با کیو‌آر کدِ ساخته‌شده روی خود گوشی (بدون سرویس بیرونی)، کپی لینک و کد اتاق |
 | Worker | صفحه، اجازه‌ی ورود و صحبت با SFU از طرف مرورگر؛ کلید محرمانه هرگز به مرورگر نمی‌رسد |
 | Durable Object | یک نمونه برای هر اتاق: حضور، اسم‌ها، سقف ۸ نفر، معرفی trackها |
 | Cloudflare Realtime SFU | مرکز تماس؛ هر گوشی صدا و تصویرش را یک بار می‌فرستد و SFU برای بقیه پخش می‌کند |
@@ -82,7 +82,7 @@ Call services already exist, but in some places they are filtered and need a VPN
 
 | Part | Role |
 |---|---|
-| Room page | Persian/English, AMOLED style (true black; video stands out and OLED phones use less battery), full-screen with floating controls and a small self-view in the corner |
+| Room page | Persian/English, AMOLED style (true black; video stands out and OLED phones use less battery), full-screen with floating controls and a small self-view in the corner; in-call share menu with a QR code generated on the phone itself (no external service), copy link and room code |
 | Worker | Serves the page, authorizes entry, and talks to the SFU on the browser's behalf; the secret key never reaches the browser |
 | Durable Object | One instance per room: presence, names, 8-person cap, published-track announcements |
 | Cloudflare Realtime SFU | The call center; each phone sends its audio/video once and the SFU distributes it to everyone else |
