@@ -1215,7 +1215,8 @@ var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
-var lobbyMicOn = true, lobbyCamOn = true, camPublish = true, videoPublished = false, lobbyReady = null, lobbyCamBusy = false;
+var lobbyMicOn = true, lobbyCamOn = true, micPublish = true, camPublish = true;
+var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false;
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var unread = 0;
 var toastTimer = null;
@@ -1369,6 +1370,8 @@ function waitIceGathering() {
   });
 }
 async function startSfu(existingPeers) {
+  // قانون حریم لابی: تا ورود به اتاق کامل نشده، هیچ session/trackی ساخته یا اعلام نمی‌شود.
+  if (!joinedRoom) throw new Error("not-joined");
   var ice = await api("/api/ice");
   pc = new RTCPeerConnection({ iceServers: ice.iceServers, bundlePolicy: "max-bundle" });
   senders = {};
@@ -1419,11 +1422,14 @@ async function startSfu(existingPeers) {
   var session = await api("/api/session");
   sessionId = session.sessionId;
   var toPublish = [];
-  videoPublished = false;
+  audioPublished = false; videoPublished = false;
   if (localStream) {
     localStream.getTracks().forEach(function (track) {
-      if (track.kind === "video" && !camPublish) return; // تصویر خودکار فرستاده نمی‌شود
+      if (track.readyState !== "live") return;
+      if (track.kind === "audio" && !micPublish) return;
+      if (track.kind === "video" && !camPublish) return; // تصویر لابی برای بقیه فرستاده نمی‌شود
       toPublish.push({ track: track, slot: track.kind });
+      if (track.kind === "audio") audioPublished = true;
       if (track.kind === "video") videoPublished = true;
     });
   }
@@ -1438,6 +1444,7 @@ async function startSfu(existingPeers) {
   }
 }
 async function publishTracks(items) {
+  if (!joinedRoom) throw new Error("not-joined");
   var localTracks = items.map(function (item) {
     var tr = pc.addTransceiver(item.track, { direction: "sendonly" });
     senders[item.slot] = tr.sender;
@@ -1553,14 +1560,14 @@ function sendState() {
   if (!ws || ws.readyState !== 1) return;
   var a = track("audio"), v = track("video");
   ws.send(JSON.stringify({ type: "state", state: {
-    micOn: !!(a && a.enabled), camOn: !!(camPublish && v && v.enabled),
+    micOn: !!(micPublish && a && a.enabled), camOn: !!(camPublish && v && v.enabled),
     audioOnly: audioOnly, sharing: !!screenStream,
   } }));
 }
 function syncButtons() {
   var a = track("audio"), v = track("video");
-  $("micBtn").className = a && a.enabled ? "" : "off";
-  $("micBtn").setAttribute("aria-pressed", a && a.enabled ? "true" : "false");
+  $("micBtn").className = micPublish && a && a.enabled ? "" : "off";
+  $("micBtn").setAttribute("aria-pressed", micPublish && a && a.enabled ? "true" : "false");
   $("camBtn").className = camPublish && v && v.enabled && !audioOnly ? "" : "off";
   $("camBtn").setAttribute("aria-pressed", camPublish && v && v.enabled && !audioOnly ? "true" : "false");
   if (localEmpty) localEmpty.style.display = v && v.enabled && !audioOnly ? "none" : "flex";
@@ -1609,6 +1616,7 @@ function connectWs(isReconnect) {
     var msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === "welcome") {
+      joinedRoom = true; // از اینجا به بعد انتشار مجاز است، نه در لابی
       myId = msg.id; myToken = msg.token;
       isHost = !!msg.host; hostId = msg.hostId; roomLocked = !!msg.locked;
       reconnectDelay = 1000;
@@ -1704,6 +1712,7 @@ function connectWs(isReconnect) {
     }
   };
   ws.onclose = function () {
+    joinedRoom = false;
     clearInterval(pingTimer);
     if (leaving || kickedOut || !document.body.classList.contains("incall")) return;
     setStatus(t("reconnecting"));
@@ -1730,7 +1739,7 @@ function syncLobby() {
   $("previewEmpty").style.display = showPreview ? "none" : "flex";
 }
 $("lobbyMic").onclick = function () {
-  lobbyMicOn = !lobbyMicOn;
+  lobbyMicOn = !lobbyMicOn; micPublish = lobbyMicOn;
   var a = track("audio"); if (a) a.enabled = lobbyMicOn;
   syncLobby();
 };
@@ -1766,11 +1775,14 @@ $("lobbyCam").onclick = async function () {
     syncLobby();
   }
 };
-// لابی پیش از ورود: پیش‌نمایش محلی + اجازه‌ی هم‌زمان میکروفون و دوربین (جدا از هم)؛
-// تصویر تا وقتی کاربر دوربین را روشن نکند منتشر نمی‌شود.
+// لابی پیش از ورود: getUserMedia فقط برای پیش‌نمایش محلی است. در لابی هیچ
+// WebSocket، session، publish یا اعلام trackی وجود ندارد؛ انتشار فقط بعد از
+// welcome اتاق و بر اساس وضعیت کلیدهای لابی شروع می‌شود.
 lobbyReady = (async function () {
   localStream = await getMedia();
-  var a = track("audio"); if (a) a.enabled = lobbyMicOn;
+  var a = track("audio");
+  if (a) { a.enabled = lobbyMicOn; micPublish = lobbyMicOn; }
+  else { lobbyMicOn = false; micPublish = false; }
   if (localStream && track("video")) {
     $("preview").srcObject = localStream;
     $("preview").play().catch(function () {});
@@ -1785,6 +1797,12 @@ $("joinBtn").onclick = async function () {
   if (lobbyReady) await lobbyReady;
   if (!localStream) localStream = await getMedia();
   if (!localStream) setStatus(t("listenOnly"));
+  // وضعیت نهایی لابی، تنها مبنای انتشار بعد از ورود است.
+  var lobbyAudio = track("audio"), lobbyVideo = track("video");
+  micPublish = !!(lobbyMicOn && lobbyAudio && lobbyAudio.readyState === "live");
+  if (lobbyAudio) lobbyAudio.enabled = micPublish;
+  camPublish = !!(lobbyCamOn && lobbyVideo && lobbyVideo.readyState === "live");
+  if (lobbyVideo) lobbyVideo.enabled = camPublish;
   document.body.classList.add("incall");
   $("joinBox").hidden = true;
   $("grid").hidden = false;
@@ -1817,8 +1835,19 @@ async function toggleKind(kind) {
     camPublish = tr.enabled; camWasOn = tr.enabled;
     syncButtons(); sendState(); return;
   }
+  if (kind === "audio" && tr && tr.readyState === "live" && !audioPublished) {
+    micPublish = true; tr.enabled = true;
+    syncButtons(); sendState();
+    if (pc && sessionId) {
+      audioPublished = true;
+      enqueue(function () { return publishTracks([{ track: tr, slot: "audio" }]); })
+        .catch(function () { audioPublished = false; setStatus(t("publishFailed")); });
+    }
+    return;
+  }
   if (tr && tr.readyState === "live") {
     tr.enabled = !tr.enabled;
+    if (kind === "audio") micPublish = tr.enabled;
     if (kind === "video") camWasOn = tr.enabled;
     syncButtons(); sendState(); return;
   }
@@ -1833,6 +1862,7 @@ async function toggleKind(kind) {
   if (localVideo) localVideo.play().catch(function () {});
   if (kind === "audio") watchAudio(localStream, localTile);
   syncButtons(); sendState(); updateCount();
+  if (kind === "audio") { micPublish = true; audioPublished = true; }
   if (kind === "video") { camPublish = true; videoPublished = true; }
   if (pc && sessionId) {
     enqueue(function () { return publishTracks([{ track: fresh, slot: kind }]); })
