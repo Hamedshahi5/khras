@@ -838,7 +838,8 @@ const PAGE = `<!doctype html>
              box-shadow:0 8px 24px rgba(0,0,0,.6); backdrop-filter:blur(6px); }
   .flipFab svg { width:24px; height:24px; }
   .flipFab:disabled { opacity:.55; }
-  #lobbyFlipBtn { bottom:calc(252px + env(safe-area-inset-bottom)); inset-inline-end:16px; width:52px; height:52px; }
+  /* دکمه‌ی چرخش داخل جریان نوار لابی است تا هیچ‌وقت روی قرص‌ها نیفتد */
+  #lobbyFlipBtn { position:relative; align-self:flex-end; flex:none; width:52px; height:52px; }
   .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
   #grid[data-remotes="0"] .tile.local .flipFab,
   .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
@@ -1058,8 +1059,9 @@ const PAGE = `<!doctype html>
   <section id="joinBox">
     <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
       <div id="previewEmpty"><span id="previewAvatar">؟</span></div></div>
-    <button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
+
     <div id="lobbyBar">
+<button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
       <div id="lobbyToggles">
         <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
         <button type="button" id="lobbyCam"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
