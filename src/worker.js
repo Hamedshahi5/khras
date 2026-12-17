@@ -838,10 +838,11 @@ const PAGE = `<!doctype html>
              box-shadow:0 8px 24px rgba(0,0,0,.6); backdrop-filter:blur(6px); }
   .flipFab svg { width:24px; height:24px; }
   .flipFab:disabled { opacity:.55; }
-  #lobbyFlipBtn { top:calc(74px + env(safe-area-inset-top)); inset-inline-end:16px; }
-  .tile.local .flipFab { top:calc(68px + env(safe-area-inset-top)); inset-inline-end:14px; width:48px; height:48px; }
-  .tile.local.pip .flipFab { width:38px; height:38px; top:6px; inset-inline-end:6px; }
-  .tile.local.pip .flipFab svg { width:20px; height:20px; }
+  #lobbyFlipBtn { bottom:calc(252px + env(safe-area-inset-bottom)); inset-inline-end:16px; width:52px; height:52px; }
+  .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
+  #grid[data-remotes="0"] .tile.local .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
+  .tile.local.pip .flipFab { width:44px; height:44px; bottom:6px; inset-inline-end:6px; }
+  .tile.local.pip .flipFab svg { width:22px; height:22px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
@@ -1177,6 +1178,9 @@ var STRINGS = {
     screenEnded: "اشتراک صفحه تموم شد.",
     flipCam: "چرخوندن دوربین", frontCam: "جلو", backCam: "پشت",
     flipFailed: "چرخوندن دوربین نشد؛ شاید دوربین دیگه‌ای نیست.",
+    seenByOthers: "بقیه می‌بینن", hiddenFromOthers: "بقیه نمی‌بینن",
+    nowHidden: "تصویرت برای بقیه قطع شد؛ خودت هنوز می‌بینیش.",
+    nowVisible: "تصویرت برای بقیه باز شد.",
     audioOnly: "فقط صدا (کم‌مصرف)", on: "روشن", off: "خاموش",
     audioOnlyOn: "حالت فقط صدا روشن شد؛ تصویر نمی‌فرستی و نمی‌گیری.",
     audioOnlyOff: "حالت فقط صدا خاموش شد.",
@@ -1232,6 +1236,9 @@ var STRINGS = {
     screenEnded: "Screen sharing ended.",
     flipCam: "Flip camera", frontCam: "Front", backCam: "Back",
     flipFailed: "Could not flip the camera; there may be no other camera.",
+    seenByOthers: "Visible", hiddenFromOthers: "Hidden",
+    nowHidden: "Others no longer see you; your preview stays on.",
+    nowVisible: "Others can see you again.",
     audioOnly: "Audio only (data saver)", on: "On", off: "Off",
     audioOnlyOn: "Audio-only is on; you neither send nor receive video.",
     audioOnlyOff: "Audio-only is off.",
@@ -1275,6 +1282,7 @@ function applyLang() {
   $("langBtn").textContent = lang === "fa" ? "EN" : "فا";
     renderRoomChip(false);
   syncMore();
+  if (typeof syncButtons === "function" && document.body.classList.contains("incall")) syncButtons();
   if (typeof syncLobby === "function") syncLobby();
   if (typeof syncAvatar === "function") syncAvatar();
 }
@@ -1686,7 +1694,7 @@ function sendState() {
   if (!ws || ws.readyState !== 1) return;
   var a = track("audio"), v = track("video");
   ws.send(JSON.stringify({ type: "state", state: {
-    micOn: !!(micPublish && a && a.enabled), camOn: !!(camPublish && v && v.enabled),
+    micOn: !!(micPublish && a && a.enabled), camOn: !!(camPublish && !audioOnly && v && v.enabled),
     audioOnly: audioOnly, sharing: !!screenStream,
   } }));
 }
@@ -1694,9 +1702,18 @@ function syncButtons() {
   var a = track("audio"), v = track("video");
   $("micBtn").className = micPublish && a && a.enabled ? "" : "off";
   $("micBtn").setAttribute("aria-pressed", micPublish && a && a.enabled ? "true" : "false");
-  $("camBtn").className = camPublish && v && v.enabled && !audioOnly ? "" : "off";
-  $("camBtn").setAttribute("aria-pressed", camPublish && v && v.enabled && !audioOnly ? "true" : "false");
-  if (localEmpty) localEmpty.style.display = v && v.enabled && !audioOnly ? "none" : "flex";
+  // دکمه‌ی دوربین داخل اتاق = «بقیه ببینن یا نبینن»؛ پیش‌نمایش خودت جداست.
+  var visible = !!(camPublish && v && v.readyState === "live" && !audioOnly);
+  $("camBtn").className = visible ? "" : "off";
+  $("camBtn").setAttribute("aria-pressed", visible ? "true" : "false");
+  $("camBtn").setAttribute("aria-label", t(visible ? "seenByOthers" : "hiddenFromOthers"));
+  var camLabel = $("camBtn").querySelector("small");
+  if (camLabel) camLabel.textContent = t(visible ? "seenByOthers" : "hiddenFromOthers");
+  if (localEmpty) localEmpty.style.display =
+    v && v.readyState === "live" && v.enabled ? "none" : "flex";
+  var flipBtn = $("flipBtn");
+  if (flipBtn) flipBtn.style.display =
+    v && v.readyState === "live" && v.enabled ? "flex" : "none";
   syncMore();
 }
 function syncMore() {
@@ -1995,7 +2012,7 @@ $("joinBtn").onclick = async function () {
   micPublish = !!(lobbyMicOn && lobbyAudio && lobbyAudio.readyState === "live");
   if (lobbyAudio) lobbyAudio.enabled = micPublish;
   camPublish = !!(lobbyCamOn && lobbyVideo && lobbyVideo.readyState === "live");
-  if (lobbyVideo) lobbyVideo.enabled = camPublish;
+  if (lobbyVideo && lobbyVideo.readyState === "live") lobbyVideo.enabled = true;
   document.body.classList.add("incall");
   $("joinBox").hidden = true;
   $("grid").hidden = false;
@@ -2013,20 +2030,31 @@ $("joinBtn").onclick = async function () {
 async function toggleKind(kind) {
   if (kind === "video" && audioOnly) { setAudioOnly(false); return; }
   var tr = track(kind);
-  if (kind === "video" && tr && tr.readyState === "live" && !videoPublished) {
-    camPublish = true; tr.enabled = true; camWasOn = true;
-    syncButtons(); sendState();
-    if (pc && sessionId) {
-      videoPublished = true;
-      enqueue(function () { return publishTracks([{ track: tr, slot: "video" }]); })
-        .catch(function () { videoPublished = false; setStatus(t("publishFailed")); });
+  if (kind === "video" && tr && tr.readyState === "live") {
+    // کنترل حریم داخل اتاق: پنهان کردن فقط ارسال به بقیه را قطع می‌کند
+    // (sender بدون track) و پیش‌نمایش محلی روشن می‌ماند.
+    tr.enabled = true;
+    if (camPublish) {
+      camPublish = false; camWasOn = false;
+      if (senders.video) senders.video.replaceTrack(null).catch(function () {});
+      syncButtons(); sendState(); setStatus(t("nowHidden"));
+    } else {
+      camPublish = true; camWasOn = true;
+      syncButtons(); sendState(); setStatus(t("nowVisible"));
+      if (pc && sessionId) {
+        if (videoPublished && senders.video) {
+          senders.video.replaceTrack(tr).catch(function () {
+            enqueue(function () { return publishTracks([{ track: tr, slot: "video" }]); })
+              .catch(function () { setStatus(t("publishFailed")); });
+          });
+        } else {
+          videoPublished = true;
+          enqueue(function () { return publishTracks([{ track: tr, slot: "video" }]); })
+            .catch(function () { videoPublished = false; setStatus(t("publishFailed")); });
+        }
+      }
     }
     return;
-  }
-  if (kind === "video" && tr && tr.readyState === "live" && videoPublished) {
-    tr.enabled = !tr.enabled;
-    camPublish = tr.enabled; camWasOn = tr.enabled;
-    syncButtons(); sendState(); return;
   }
   if (kind === "audio" && tr && tr.readyState === "live" && !audioPublished) {
     micPublish = true; tr.enabled = true;
@@ -2169,7 +2197,7 @@ async function flipCamera() {
   }
   var actual = camSettings(fresh).facingMode;
   if (actual === "user" || actual === "environment") next = actual;
-  fresh.enabled = wasEnabled && !audioOnly;
+  fresh.enabled = wasEnabled;
   if (localStream) { localStream.removeTrack(current); localStream.addTrack(fresh); }
   if (!stoppedCurrent) current.stop();
   facing = next;
@@ -2177,7 +2205,7 @@ async function flipCamera() {
   $("preview").classList.toggle("rear", facing !== "user");
   if (localVideo) { localVideo.srcObject = localStream; localVideo.play().catch(function () {}); }
   if (!$("joinBox").hidden) { $("preview").srcObject = localStream; $("preview").play().catch(function () {}); }
-  if (senders.video) {
+  if (senders.video && camPublish && !audioOnly) {
     try { await senders.video.replaceTrack(fresh); }
     catch (e) {
       enqueue(function () { return publishTracks([{ track: fresh, slot: "video" }]); })
@@ -2192,7 +2220,20 @@ $("lobbyFlipBtn").onclick = function () { flipCamera(); };
 function setAudioOnly(on) {
   audioOnly = on;
   var v = track("video");
-  if (v) { if (on) { camWasOn = v.enabled; v.enabled = false; } else { v.enabled = camWasOn; } }
+  // فقط صدا هم ارسال تصویر را قطع می‌کند ولی پیش‌نمایش محلی می‌ماند.
+  if (on) {
+    camWasOn = camPublish;
+    if (senders.video) senders.video.replaceTrack(null).catch(function () {});
+  } else if (camWasOn && v && v.readyState === "live") {
+    camPublish = true;
+    if (videoPublished && senders.video) {
+      senders.video.replaceTrack(v).catch(function () {});
+    } else if (pc && sessionId) {
+      videoPublished = true;
+      enqueue(function () { return publishTracks([{ track: v, slot: "video" }]); })
+        .catch(function () { videoPublished = false; setStatus(t("publishFailed")); });
+    }
+  }
   peers.forEach(function (entry) {
     entry.stream.getVideoTracks().forEach(function (x) { x.enabled = !on; });
     entry.empty.style.display = on ? "flex" : (entry.state && entry.state.camOn === false ? "flex" : "none");
