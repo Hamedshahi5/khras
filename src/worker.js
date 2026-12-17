@@ -734,54 +734,63 @@ const PAGE = `<!doctype html>
   :root { --line:#232323; --foam:#f5f5f5; --mist:#9a9a9a; --amber:#ffb84d; --amber-ink:#3a2403; --red:#ff6b5e; }
   html[lang="en"] body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
   body { margin:0; font-family:Vazirmatn,system-ui,Tahoma,sans-serif; color:var(--foam);
-         min-height:100dvh; display:flex; flex-direction:column; background:#000; }
-  header { padding:16px 18px 4px; display:flex; align-items:center; gap:12px; }
-  .mark { width:38px; height:38px; position:relative; flex:none; }
-  .mark i { position:absolute; border-radius:50%; border:3px solid var(--amber); }
-  .mark i:nth-child(1) { width:16px; height:16px; top:0; inset-inline-start:0; }
-  .mark i:nth-child(2) { width:16px; height:16px; bottom:0; inset-inline-end:0; border-color:#f5f5f5; }
-  .mark i:nth-child(3) { width:7px; height:7px; top:15px; inset-inline-start:15px; background:var(--foam); border:0; }
-  header h1 { font-size:22px; margin:0; letter-spacing:-.5px; }
-  header h1 small { display:block; white-space:nowrap; font-size:12px; font-weight:400; color:var(--mist); margin-top:2px; }
-  #status { margin-inline-start:auto; color:var(--mist); font-size:13px; text-align:end; }
-  #langBtn { flex:none; background:#161616; border:1px solid var(--line); color:var(--foam);
+         height:100dvh; overflow:hidden; display:flex; flex-direction:column; background:#000; }
+  header { position:fixed; top:0; inset-inline:0; z-index:20; pointer-events:none;
+           padding:calc(10px + env(safe-area-inset-top)) 16px 34px;
+           display:flex; align-items:center; gap:10px;
+           background:linear-gradient(to bottom, rgba(0,0,0,.72), rgba(0,0,0,0)); }
+  .mark { width:26px; height:26px; position:relative; flex:none; }
+  .mark i { position:absolute; border-radius:50%; border:2.5px solid var(--amber); }
+  .mark i:nth-child(1) { width:12px; height:12px; top:0; inset-inline-start:0; }
+  .mark i:nth-child(2) { width:12px; height:12px; bottom:0; inset-inline-end:0; border-color:#f5f5f5; }
+  .mark i:nth-child(3) { width:5px; height:5px; top:10px; inset-inline-start:10px; background:var(--foam); border:0; }
+  header h1 { font-size:17px; margin:0; letter-spacing:-.5px; text-shadow:0 1px 8px rgba(0,0,0,.8); }
+  header h1 small { display:none; }
+  #status { display:none; margin-inline-start:auto; color:var(--mist); font-size:13px; text-align:end; }
+  body.incall #status { display:block; }
+  #langBtn { flex:none; pointer-events:auto; margin-inline-start:auto; background:rgba(0,0,0,.45); border:1px solid rgba(255,255,255,.18); color:var(--foam);
              border-radius:999px; padding:7px 14px; font-size:13px; font-weight:700; }
-  body.incall #langBtn { pointer-events:auto; background:rgba(0,0,0,.45); }
-  main { flex:1; min-height:0; padding:12px 14px; width:100%; max-width:1100px; margin:0 auto; display:flex; flex-direction:column; }
-  #joinBox { max-width:400px; width:100%; margin:auto; background:#0a0a0a;
-             border:1px solid var(--line); border-radius:28px; padding:28px 24px 22px; }
-  #joinBox .joinIcon { width:56px; height:56px; border-radius:18px; background:rgba(255,184,77,.12);
-             display:flex; align-items:center; justify-content:center; margin-bottom:16px; }
-  #joinBox .joinIcon svg { width:28px; height:28px; color:var(--amber); }
-  #joinBox h2 { margin:0 0 8px; font-size:20px; }
-  #joinBox p { color:var(--mist); line-height:1.95; font-size:14px; margin:0 0 18px; }
-  input { width:100%; padding:14px 16px; border-radius:14px; border:1px solid var(--line);
-          background:#000; color:var(--foam); font-size:16px; font-family:inherit; margin-bottom:12px; outline:none; }
+  body.incall #langBtn { margin-inline-start:0; }
+  main { flex:1; min-height:0; padding:0; width:100%; display:flex; flex-direction:column; }
+  #joinBox { position:fixed; inset:0; z-index:1; background:#000; }
+  #joinBox[hidden] { display:none; }
+  #joinBox::after { content:""; position:absolute; inset-inline:0; bottom:0; height:46dvh;
+             background:linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0));
+             pointer-events:none; }
+  input { width:100%; padding:14px 16px; border-radius:999px; border:1px solid rgba(255,255,255,.18);
+          background:rgba(10,10,10,.78); color:var(--foam); font-size:16px; font-family:inherit; outline:none;
+          text-align:center; }
   input:focus { border-color:var(--amber); }
   button { border:0; cursor:pointer; font-family:inherit; color:var(--foam);
            background:#161616; border-radius:999px; padding:13px 20px; font-size:15px; }
   button:active { transform:scale(.97); }
   button.primary { background:var(--amber); color:var(--amber-ink); width:100%;
-                   font-weight:800; font-size:16px; padding:15px; border-radius:16px;
-                   display:flex; align-items:center; justify-content:center; gap:9px; }
+                   font-weight:800; font-size:16px; padding:15px; border-radius:999px;
+                   display:flex; align-items:center; justify-content:center; gap:9px;
+                   box-shadow:0 10px 30px rgba(0,0,0,.55); }
   button.primary svg { width:21px; height:21px; }
   button.primary:disabled { opacity:.55; }
-  #joinBox #roomHint { text-align:center; margin:12px 0 0; }
-  #previewWrap { position:relative; border-radius:20px; overflow:hidden; background:#050505;
-                 border:1px solid var(--line); aspect-ratio:4/3; margin-bottom:12px; }
+  #previewWrap { position:absolute; inset:0; overflow:hidden; background:#000; }
   #preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-                  color:var(--mist); font-size:13.5px; }
-  #lobbyToggles { display:flex; gap:9px; margin-bottom:10px; }
+                  background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
+  #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
+             background:rgba(255,184,77,.08); display:flex; align-items:center; justify-content:center;
+             font-size:48px; font-weight:800; color:var(--amber); }
+  #lobbyBar { position:absolute; z-index:5; inset-inline:0;
+              bottom:calc(16px + env(safe-area-inset-bottom));
+              width:min(430px, calc(100vw - 28px)); margin:0 auto;
+              display:flex; flex-direction:column; gap:10px; }
+  #lobbyToggles { display:flex; gap:9px; }
   #lobbyToggles button { flex:1; display:flex; align-items:center; justify-content:center; gap:8px;
-                  padding:13px; border-radius:16px; font-size:14.5px; font-weight:700;
-                  background:#181818; border:1px solid var(--line); }
-  #lobbyToggles button.active { border-color:var(--amber); color:var(--amber); background:rgba(255,184,77,.1); }
+                  padding:12px; border-radius:999px; font-size:14.5px; font-weight:700;
+                  background:rgba(14,14,14,.82); border:1px solid rgba(255,255,255,.16); }
+  #lobbyToggles button.active { border-color:var(--amber); color:var(--amber); background:rgba(58,36,3,.82); }
   #lobbyToggles button .st { font-size:12px; color:var(--mist); }
   #lobbyToggles button.active .st { color:var(--amber); }
-  #joinBox #lobbyHint { font-size:12.5px; text-align:center; margin:0 0 14px; }
-  #roomHint .chip { display:inline-flex; align-items:center; gap:8px; background:#111;
-             border:1px solid var(--line); border-radius:999px; padding:8px 16px;
+  #joinBox #roomHint { text-align:center; margin:2px 0 0; }
+  #roomHint .chip { display:inline-flex; align-items:center; gap:8px; background:rgba(10,10,10,.78);
+             border:1px solid rgba(255,255,255,.16); border-radius:999px; padding:8px 16px;
              color:var(--mist); font-size:13px; font-family:inherit; cursor:pointer; }
   #roomHint .chip.copied { border-color:var(--amber); color:var(--amber); }
   #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px; }
@@ -942,19 +951,17 @@ const PAGE = `<!doctype html>
 </header>
 <main>
   <section id="joinBox">
-    <div class="joinIcon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></div>
-    <h2 data-i18n="joinTitle">وارد اتاق شو</h2>
-    <p data-i18n="joinText">بدون حساب، بدون نصب، بدون فیلترشکن. اسمت رو بنویس، وارد شو و لینک اتاق رو برای دوستات بفرست؛ هرکس لینک رو داشته باشه می‌تونه بیاد تو.</p>
     <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
-      <div id="previewEmpty" data-i18n="previewOff">پیش‌نمایش دوربین خاموشه</div></div>
-    <div id="lobbyToggles">
-      <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
-      <button type="button" id="lobbyCam"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
+      <div id="previewEmpty"><span id="previewAvatar">؟</span></div></div>
+    <div id="lobbyBar">
+      <div id="lobbyToggles">
+        <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
+        <button type="button" id="lobbyCam"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
+      </div>
+      <input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name">
+      <button class="primary" id="joinBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
+      <p id="roomHint"></p>
     </div>
-    <p id="lobbyHint" data-i18n="lobbyHint">تصویرت خودکار فرستاده نمی‌شه؛ فقط اگه دوربین رو روشن کنی بقیه می‌بیننت.</p>
-    <input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name">
-    <button class="primary" id="joinBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
-    <p id="roomHint"></p>
   </section>
   <section id="grid" hidden></section>
 </main>
@@ -1031,9 +1038,7 @@ var $ = function (id) { return document.getElementById(id); };
 var STRINGS = {
   fa: {
     title: "خراس — اتاق تماس گروهی", appName: "خراس", tagline: "اتاق تماس گروهی خودمون",
-    ready: "آماده‌ای؟", joinTitle: "وارد اتاق شو",
-    joinText: "بدون حساب، بدون نصب، بدون فیلترشکن. اسمت رو بنویس، وارد شو و لینک اتاق رو برای دوستات بفرست؛ هرکس لینک رو داشته باشه می‌تونه بیاد تو.",
-    namePh: "اسمت", joinBtn: "ورود به تماس", guest: "مهمان", you: "تو",
+        namePh: "اسمت", joinBtn: "ورود به تماس", guest: "مهمان", you: "تو",
     roomCode: "کد اتاق", copyCode: "کپی کد اتاق", copied: "کپی شد",
     mic: "میکروفون", camera: "دوربین", share: "لینک اتاق", leave: "قطع تماس",
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
@@ -1080,14 +1085,10 @@ var STRINGS = {
     youAreHost: "تو میزبانی؛ می‌تونی اتاق رو قفل کنی یا کسی رو بیرون کنی.",
     handUpMsg: "{name} دستش رو بلند کرد.", handDownMsg: "{name} دستش رو پایین آورد.",
     peerJoined: "{name} وارد شد.", peerLeft: "{name} رفت.",
-    previewOff: "پیش‌نمایش دوربین خاموشه",
-    lobbyHint: "تصویرت خودکار فرستاده نمی‌شه؛ فقط اگه دوربین رو روشن کنی بقیه می‌بیننت."
   },
   en: {
     title: "Khras — group call room", appName: "Khras", tagline: "Our own group call room",
-    ready: "Ready?", joinTitle: "Join the room",
-    joinText: "No account, no install, no VPN. Type your name, join, and send the room link to your friends; anyone with the link can come in.",
-    namePh: "Your name", joinBtn: "Join call", guest: "Guest", you: "you",
+        namePh: "Your name", joinBtn: "Join call", guest: "Guest", you: "you",
     roomCode: "Room code", copyCode: "Copy room code", copied: "Copied",
     mic: "Microphone", camera: "Camera", share: "Room link", leave: "Leave call",
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
@@ -1134,8 +1135,6 @@ var STRINGS = {
     youAreHost: "You are the host; you can lock the room or remove someone.",
     handUpMsg: "{name} raised a hand.", handDownMsg: "{name} lowered their hand.",
     peerJoined: "{name} joined.", peerLeft: "{name} left.",
-    previewOff: "Camera preview is off",
-    lobbyHint: "Your video is not sent automatically; others see you only if you turn the camera on."
   }
 };
 var lang = "fa";
@@ -1162,10 +1161,10 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-ph]").forEach(function (el) { el.placeholder = t(el.dataset.i18nPh); });
   document.querySelectorAll("[data-i18n-aria]").forEach(function (el) { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
   $("langBtn").textContent = lang === "fa" ? "EN" : "فا";
-  if (!document.body.classList.contains("incall")) $("status").textContent = t("ready");
-  renderRoomChip(false);
+    renderRoomChip(false);
   syncMore();
   if (typeof syncLobby === "function") syncLobby();
+  if (typeof syncAvatar === "function") syncAvatar();
 }
 var params = new URLSearchParams(location.search);
 var room = params.get("room");
@@ -1199,6 +1198,10 @@ $("roomChip").addEventListener("click", function () {
   }
 });
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
+function syncAvatar() { var n = $("name").value.trim();
+  $("previewAvatar").textContent = n ? n[0] : (lang === "en" ? "?" : "؟"); }
+$("name").addEventListener("input", syncAvatar);
+syncAvatar();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(function () {});
 }
