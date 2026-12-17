@@ -58,8 +58,8 @@ if [ "${1:-}" = "--dry-run" ]; then
   1. GET  $API/accounts                       (find your account)
   2. POST $API/accounts/<id>/calls/apps       {name: $WORKER_NAME}   -> SFU_APP_ID/SECRET
   3. POST $API/accounts/<id>/calls/turn_keys  {name: $WORKER_NAME}   -> TURN_KEY_ID/SECRET
-  4. npx wrangler deploy                      (Worker + Durable Object)
-  5. npx wrangler secret put SFU_APP_ID / SFU_APP_SECRET / TURN_KEY_ID / TURN_KEY_SECRET
+  4. npx wrangler deploy --secrets-file <tmp> (Worker + DO + secrets, temp file deleted)
+  5. (secrets ride along with the deploy; required-secret Workers need this)
   6. Print https://$WORKER_NAME.<your-subdomain>.workers.dev
 No calls made, no secrets touched.
 EOF
@@ -105,17 +105,26 @@ if [ -z "${TURN_KEY_ID:-}" ]; then
   TURN_KEY_ID=""; TURN_KEY_SECRET=""
 fi
 
-echo "4/5 Deploying the Worker…"
+echo "4/5 Deploying the Worker with its secrets…"
+# wrangler.toml declares required secrets, so a first deploy must carry
+# them in a secrets file (secret put only works on an existing Worker).
+# The file lives in a private temp dir and is deleted on exit.
+SECRETS_DIR=$(mktemp -d)
+trap 'rm -rf "$SECRETS_DIR"' EXIT
+{
+  printf 'SFU_APP_ID=%s\n' "$SFU_APP_ID"
+  printf 'SFU_APP_SECRET=%s\n' "$SFU_APP_SECRET"
+  [ -n "$TURN_KEY_ID" ] && printf 'TURN_KEY_ID=%s\n' "$TURN_KEY_ID"
+  [ -n "$TURN_KEY_SECRET" ] && printf 'TURN_KEY_SECRET=%s\n' "$TURN_KEY_SECRET"
+} > "$SECRETS_DIR/secrets.env"
+chmod 600 "$SECRETS_DIR/secrets.env"
 CLOUDFLARE_API_TOKEN="$TOKEN" CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID" \
-  npx --yes wrangler deploy --name "$WORKER_NAME"
+  npx --yes wrangler deploy --name "$WORKER_NAME" --secrets-file "$SECRETS_DIR/secrets.env"
+echo "5/5 Secrets set with the deploy."
 
-echo "5/5 Setting secrets…"
-put_secret() { printf '%s' "$2" | CLOUDFLARE_API_TOKEN="$TOKEN" CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID" \
-  npx --yes wrangler secret put "$1" --name "$WORKER_NAME" >/dev/null; echo "   $1 set"; }
-put_secret SFU_APP_ID "$SFU_APP_ID"
-put_secret SFU_APP_SECRET "$SFU_APP_SECRET"
-[ -n "$TURN_KEY_ID" ] && put_secret TURN_KEY_ID "$TURN_KEY_ID"
-[ -n "$TURN_KEY_SECRET" ] && put_secret TURN_KEY_SECRET "$TURN_KEY_SECRET"
+# Make sure the workers.dev route is on (first deploy can otherwise 404
+# with error 1042 until the route propagates).
+api POST "/accounts/$ACCOUNT_ID/workers/scripts/$WORKER_NAME/subdomain" '{"enabled":true}' >/dev/null || true
 
 SUBDOMAIN=$(api GET "/accounts/$ACCOUNT_ID/workers/subdomain" | python3 -c '
 import json, sys
