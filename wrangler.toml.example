@@ -1,6 +1,6 @@
 # کپی کن به wrangler.toml و مقادیر خودت را بگذار. هیچ کلید محرمانه‌ای اینجا نیست؛
 # کلیدها فقط با `wrangler secret put` گذاشته می‌شوند.
-name = "tamas"
+name = "khras"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true

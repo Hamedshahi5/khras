@@ -6,6 +6,8 @@
 
 [فارسی](#فارسی) · [English](#english)
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras)
+
 ## فارسی
 
 اتاق تماس صوتی و تصویری گروهیِ خودمان روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. رابط کاربری فارسی و انگلیسی دارد.
@@ -32,9 +34,23 @@ Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با �
 
 ### راه‌اندازی
 
-1. در Cloudflare یک SFU app و (اختیاری) یک کلید TURN بسازید؛ هر دو از بخش Realtime یا API با اجازه‌ی `Calls Write` ساخته می‌شوند.
-2. `wrangler.toml.example` را به `wrangler.toml` کپی کنید.
-3. کلیدها را فقط به‌صورت secret بگذارید، هرگز داخل کد یا فایل کانفیگ:
+سه راه، از راحت به فنی:
+
+**راه ۱ — دکمه‌ی یک‌کلیکی (راحت‌ترین):** دکمه‌ی «Deploy to Cloudflare» بالای همین صفحه را بزنید، وارد حساب رایگان Cloudflare خودتان شوید و تأیید کنید. فقط یک قدم دستی می‌ماند: صفحه‌ی راه‌اندازی از شما چهار مقدار می‌خواهد که باید از داشبورد Cloudflare بگیرید و همان‌جا بچسبانید:
+
+| مقدار | از کجا؟ |
+|---|---|
+| `SFU_APP_ID` و `SFU_APP_SECRET` | داشبورد Cloudflare ← بخش **Realtime** ← ساخت SFU app؛ شناسه و کلید محرمانه همان‌جا نشان داده می‌شود (کلید فقط یک بار دیده می‌شود) |
+| `TURN_KEY_ID` و `TURN_KEY_SECRET` (اختیاری ولی پیشنهادی) | همان بخش **Realtime** ← ساخت TURN key |
+
+**راه ۲ — اسکریپت خودکار (یک دستور):** خودش SFU app و کلید TURN می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد. فقط یک توکن API کلادفلر با کمترین اجازه‌ها لازم دارد (Workers Scripts: Edit، ‏Cloudflare Realtime: Edit، ‏Account Settings: Read):
+
+```bash
+git clone https://github.com/SPARKY-CR/khras && cd khras
+./setup.sh
+```
+
+**راه ۳ — دستی:** کلیدها را فقط به‌صورت secret بگذارید، هرگز داخل کد یا فایل کانفیگ:
 
 ```bash
 wrangler secret put SFU_APP_ID
@@ -121,9 +137,23 @@ The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/
 
 ### Setup
 
-1. Create an SFU app and (optionally) a TURN key in Cloudflare; both are created from the Realtime section or the API with the `Calls Write` permission.
-2. Copy `wrangler.toml.example` to `wrangler.toml`.
-3. Set the keys only as secrets, never in code or config files:
+Three ways, easiest first:
+
+**Way 1 — one-click button (easiest):** click "Deploy to Cloudflare" at the top of this page, sign in to your free Cloudflare account, and confirm. One manual step remains: the setup page asks for four values you copy from the Cloudflare dashboard:
+
+| Value | Where from? |
+|---|---|
+| `SFU_APP_ID` and `SFU_APP_SECRET` | Cloudflare dashboard → **Realtime** → create an SFU app; the ID and secret are shown there (the secret only once) |
+| `TURN_KEY_ID` and `TURN_KEY_SECRET` (optional, recommended) | Same **Realtime** section → create a TURN key |
+
+**Way 2 — automatic script (one command):** creates the SFU app and TURN key, deploys, and prints your ready URL. Needs a Cloudflare API token with least-privilege permissions only (Workers Scripts: Edit, Cloudflare Realtime: Edit, Account Settings: Read):
+
+```bash
+git clone https://github.com/SPARKY-CR/khras && cd khras
+./setup.sh
+```
+
+**Way 3 — manual:** set the keys only as secrets, never in code or config files:
 
 ```bash
 wrangler secret put SFU_APP_ID
