@@ -16,6 +16,13 @@ const TURN_TTL_S = 3600; // اعتبار TURN: ۱ ساعت
 // پس ۱۷٬۰۰۰ دقیقه ≈ ۷۶۵ گیگابایت؛ پیش از رسیدن به ۱۰۰۰ گیگ رایگان، اتاق تازه بسته می‌شود.
 const USAGE_CAP_MINUTES = 17000;
 const EMPTY_ROOM_TTL_MS = 10 * 60 * 1000;
+// رمز اتاق: سقف تلاش اشتباه در هر پنجره؛ بعد از سقف، رمز اصلاً بررسی نمی‌شود
+// (حتی رمز درست) تا حدس‌زدن متوقف شود. سقف هر منبع جدا از سقف کل اتاق است
+// تا یک مهاجم نتواند بقیه را برای همیشه قفل کند؛ پنجره که بگذرد، باز می‌شود.
+const PW_WINDOW_MS = 10 * 60 * 1000;
+const PW_MAX_PER_SOURCE = 10;
+const PW_MAX_PER_ROOM = 30;
+const PW_PBKDF2_ITER = 100000; // سقف مجاز PBKDF2 در Workers
 const REACTIONS = ["❤️", "👍", "👏", "😂", "🎉"];
 const SLOTS = { audio: "audio", video: "video", screen: "video" };
 const DEFAULT_SETTINGS = { locked: false, maxPeers: MAX_PEERS, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
@@ -64,6 +71,24 @@ async function ipHash(request) {
     "unknown";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("khras:" + ip));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function hexToBytes(hex) {
+  const clean = String(hex || "");
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  return out;
+}
+// مقایسه‌ی زمان‌ثابت هش‌ها: طول و همه‌ی بایت‌ها همیشه بررسی می‌شوند.
+function timingSafeEqualHex(a, b) {
+  const x = hexToBytes(a), y = hexToBytes(b);
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
+  return diff === 0 && x.length > 0;
 }
 
 export class CallRoom {
@@ -146,22 +171,111 @@ export class CallRoom {
     }
   }
 
-  async hashPassword(password, salt) {
+  // پیکربندی سقف تلاش؛ پیش‌فرض‌ها ثابت‌اند و فقط دیپلوی‌کننده با env می‌تواند
+  // در بازه‌ی امن تغییرشان دهد (برای تست پنجره‌ی کوتاه).
+  pwLimits() {
+    const num = (v, dflt, lo, hi) => {
+      const n = Math.floor(Number(v));
+      return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : dflt;
+    };
+    const env = this.env || {};
+    return {
+      windowMs: num(env.PW_WINDOW_MS, PW_WINDOW_MS, 1000, 60 * 60 * 1000),
+      perSource: num(env.PW_MAX_PER_SOURCE, PW_MAX_PER_SOURCE, 3, 50),
+      perRoom: num(env.PW_MAX_PER_ROOM, PW_MAX_PER_ROOM, 5, 200),
+    };
+  }
+
+  // تلاش‌های اشتباه: { room: [ts], bySource: { srcHash: [ts] } }
+  // قالب قدیمی (آرایه‌ی ساده) به‌عنوان سابقه‌ی کل اتاق خوانده می‌شود.
+  async pwAttemptsLoad(now, windowMs) {
+    const raw = await this.ctx.storage.get("pwAttempts");
+    const fresh = (list) => (Array.isArray(list) ? list : [])
+      .filter((t) => typeof t === "number" && now - t < windowMs);
+    const rec = { room: [], bySource: {} };
+    if (Array.isArray(raw)) rec.room = fresh(raw);
+    else if (raw && typeof raw === "object") {
+      rec.room = fresh(raw.room);
+      const by = raw.bySource && typeof raw.bySource === "object" ? raw.bySource : {};
+      for (const [src, list] of Object.entries(by).slice(-64)) {
+        const kept = fresh(list);
+        if (kept.length) rec.bySource[src] = kept.slice(-50);
+      }
+    }
+    rec.room = rec.room.slice(-200);
+    return rec;
+  }
+
+  // پیش از بررسی رمز صدا زده می‌شود؛ اگر سقف پر شده باشد رمز بررسی نمی‌شود.
+  async pwGate(src) {
+    const { windowMs, perSource, perRoom } = this.pwLimits();
+    const now = Date.now();
+    const rec = await this.pwAttemptsLoad(now, windowMs);
+    const mine = (src && rec.bySource[src]) || [];
+    const blocked = mine.length >= perSource || rec.room.length >= perRoom;
+    let retryAfterMs = 0;
+    if (blocked) {
+      const oldest = Math.min(
+        mine.length >= perSource ? mine[0] : Infinity,
+        rec.room.length >= perRoom ? rec.room[0] : Infinity);
+      retryAfterMs = Math.max(0, oldest + windowMs - now);
+    }
+    return { blocked, retryAfterMs };
+  }
+
+  async pwRecordFailure(src) {
+    const { windowMs } = this.pwLimits();
+    const now = Date.now();
+    const rec = await this.pwAttemptsLoad(now, windowMs);
+    rec.room.push(now);
+    if (src) {
+      rec.bySource[src] = (rec.bySource[src] || []).concat(now).slice(-50);
+      const keys = Object.keys(rec.bySource);
+      for (const k of keys.slice(0, Math.max(0, keys.length - 64))) delete rec.bySource[k];
+    }
+    await this.ctx.storage.put("pwAttempts", rec);
+    return rec;
+  }
+
+  // ورود موفق، سابقه‌ی همان منبع را پاک می‌کند (اشتباه تایپی کاربر واقعی).
+  async pwClearSource(src) {
+    if (!src) return;
+    const { windowMs } = this.pwLimits();
+    const rec = await this.pwAttemptsLoad(Date.now(), windowMs);
+    if (rec.bySource[src]) {
+      delete rec.bySource[src];
+      await this.ctx.storage.put("pwAttempts", rec);
+    }
+  }
+
+  async pbkdf2Hash(password, saltHex, iterations) {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex), iterations },
+      key, 256);
+    return bytesToHex(new Uint8Array(bits));
+  }
+
+  // فقط برای خواندن رکوردهای قدیمی (SHA-256 سریع)؛ رکورد تازه همیشه PBKDF2 است.
+  async legacyHash(password, salt) {
     const data = new TextEncoder().encode(salt + ":" + password);
     const digest = await crypto.subtle.digest("SHA-256", data);
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return bytesToHex(new Uint8Array(digest));
   }
 
   async setRoomPassword(password) {
+    // رمز تازه/حذف رمز: سابقه‌ی تلاش‌ها پاک می‌شود تا قفل قبلی نماند.
+    await this.ctx.storage.delete("pwAttempts");
     if (!password) {
       await this.ctx.storage.delete("pwHash");
       return false;
     }
-    const saltBytes = crypto.getRandomValues(new Uint8Array(16));
-    const salt = [...saltBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const hash = await this.hashPassword(String(password).slice(0, 64), salt);
-    // فقط هش نمک‌دار نگه داشته می‌شود؛ رمز خام نه ذخیره می‌شود نه لاگ.
-    await this.ctx.storage.put("pwHash", { salt, hash });
+    const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const hash = await this.pbkdf2Hash(String(password).slice(0, 64), salt, PW_PBKDF2_ITER);
+    // فقط هش PBKDF2 نمک‌دار نگه داشته می‌شود؛ رمز خام نه ذخیره می‌شود نه لاگ.
+    await this.ctx.storage.put("pwHash",
+      { v: 2, algo: "PBKDF2-SHA256", iter: PW_PBKDF2_ITER, salt, hash });
     return true;
   }
 
@@ -169,8 +283,22 @@ export class CallRoom {
     const rec = await this.ctx.storage.get("pwHash");
     if (!rec) return true;
     if (!password) return false;
-    const hash = await this.hashPassword(String(password).slice(0, 64), rec.salt);
-    return hash === rec.hash;
+    const pw = String(password).slice(0, 64);
+    if (rec.v === 2 && rec.algo === "PBKDF2-SHA256") {
+      const iter = Math.min(Math.max(Math.floor(Number(rec.iter)) || PW_PBKDF2_ITER, 1), PW_PBKDF2_ITER);
+      const hash = await this.pbkdf2Hash(pw, rec.salt, iter);
+      return timingSafeEqualHex(hash, rec.hash);
+    }
+    // رکورد قدیمی: بررسی با روش قبلی و در صورت درستی، مهاجرت فوری به PBKDF2.
+    const hash = await this.legacyHash(pw, rec.salt);
+    const ok = timingSafeEqualHex(hash, rec.hash);
+    if (ok) {
+      const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+      const strong = await this.pbkdf2Hash(pw, salt, PW_PBKDF2_ITER);
+      await this.ctx.storage.put("pwHash",
+        { v: 2, algo: "PBKDF2-SHA256", iter: PW_PBKDF2_ITER, salt, hash: strong });
+    }
+    return ok;
   }
 
   async getSettings() {
@@ -351,7 +479,9 @@ export class CallRoom {
     const [client, server] = Object.values(pair);
     const id = crypto.randomUUID(); // شناسه‌ی کامل، بدون بریدن
     server.serializeAttachment({
-      id, name: null, token: null, tokenExp: 0, sessionId: null, tracks: [],
+      // src فقط هش IP است (برای سقف تلاش رمز)؛ IP خام نگه داشته/لاگ نمی‌شود.
+      id, src: await ipHash(request),
+      name: null, token: null, tokenExp: 0, sessionId: null, tracks: [],
       host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0,
       iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
       deadline: Date.now() + JOIN_TIMEOUT_MS,
@@ -442,18 +572,25 @@ export class CallRoom {
           typeof msg.roomPassword === "string" ? msg.roomPassword : "");
         settings.hasPassword = has;
       } else if (settings.hasPassword || (await this.ctx.storage.get("pwHash"))) {
-        const okPw = await this.checkRoomPassword(
-          typeof msg.roomPassword === "string" ? msg.roomPassword : "");
-        if (!okPw) {
-          const attempts = ((await this.ctx.storage.get("pwAttempts")) || [])
-            .filter((t) => Date.now() - t < 600000);
-          attempts.push(Date.now());
-          await this.ctx.storage.put("pwAttempts", attempts.slice(-50));
-          this.send(ws, { type: attempts.length > 10 ? "password-rate" : "password-wrong",
-            needed: true });
+        const given = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
+        // سقف تلاش: پیش از بررسی رمز؛ بعد از سقف حتی رمز درست هم بررسی نمی‌شود
+        // تا پنجره بگذرد. منبع فقط هش IP است (att.src)، نه IP خام.
+        const gate = await this.pwGate(att.src);
+        if (gate.blocked) {
+          this.send(ws, { type: "password-rate", needed: true,
+            retryAfterMs: gate.retryAfterMs });
           ws.close(4004, "password");
           return;
         }
+        const okPw = await this.checkRoomPassword(given);
+        if (!okPw) {
+          // رمز خالی یعنی «هنوز وارد نکرده» (کشف رمزدار بودن اتاق)، حدس نیست و شمرده نمی‌شود.
+          if (given) await this.pwRecordFailure(att.src);
+          this.send(ws, { type: "password-wrong", needed: true });
+          ws.close(4004, "password");
+          return;
+        }
+        await this.pwClearSource(att.src);
       }
       const name = String(msg.name || "Guest").slice(0, 24).trim() || "Guest";
       const isHost = isCreator;

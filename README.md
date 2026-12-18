@@ -4,6 +4,9 @@
 
 «خراس» در گویش سیستانی (زابلی) یعنی گفت‌وگو.
 
+> 🤖 این پروژه صفر تا صد با هوش مصنوعی ساخته شده است.
+> This project was built from zero to finish entirely by AI.
+
 [فارسی](#فارسی) · [English](#english)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras)
@@ -11,6 +14,8 @@
 ## فارسی
 
 اتاق تماس صوتی و تصویری گروهیِ خودمان روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. رابط کاربری فارسی و انگلیسی دارد.
+
+این پروژه صفر تا صد با هوش مصنوعی ساخته شده است: طراحی، کد، تست و مستندات.
 
 ### چرا؟
 
@@ -64,6 +69,7 @@ wrangler deploy
 
 ```bash
 node test/sfu.mjs https://<your-worker>.workers.dev
+node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش
 ```
 
 تست، صفحه، ورود دو کلاینت به اتاق، احراز هویت API، گرفتن ICE (شامل TURN) و ساخت session واقعی روی SFU را بررسی می‌کند. صدا و تصویر واقعی فقط با گوشی واقعی قابل تست است.
@@ -92,7 +98,7 @@ node test/sfu.mjs https://<your-worker>.workers.dev
 - توکن ورود ۶ ساعت اعتبار دارد و در هدر `Authorization: Bearer` فرستاده می‌شود؛ اعتبار TURN یک ساعت است.
 - هدرهای امنیتی: CSP، `frame-ancestors 'none'`، `Referrer-Policy: no-referrer`، `nosniff` و Permissions-Policy محدود به خود سایت.
 - چت فقط به‌صورت متن نمایش داده می‌شود (بدون اجرای HTML) و سقف طول و نرخ دارد.
-- **رمزنگاری سرتاسری (E2EE):** در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش نمک‌دارش روی سرور می‌ماند.
+- **رمزنگاری سرتاسری (E2EE):** در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۳۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود.
 - مرورگری که رمزنگاری را پشتیبانی نکند هشدار روشن می‌گیرد و فقط با انتخاب خودش بدون رمزنگاری وارد می‌شود؛ نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود و هیچ ورود بی‌صدای بدون قفلی وجود ندارد.
 - مرز صادقانه: اسم‌ها، زمان ورود/خروج و IPها برای کلادفلر دیده می‌شوند؛ محتوای صدا، تصویر و چت دیده نمی‌شود. هر شرکت‌کننده می‌تواند از صفحه‌اش فیلم بگیرد. چون صفحه از سرور می‌آید، اعتماد به کد صفحه همان محدودیت همه‌ی E2EEهای تحت وب است؛ کد متن‌باز است تا بررسی شود.
 
@@ -118,6 +124,8 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 "Khras" means "conversation" in the Sistani (Zaboli) dialect.
 
 Our own group audio/video call room on Cloudflare — no account, no app install, just a link. The UI is available in Persian and English.
+
+This project was built from zero to finish entirely by AI: design, code, tests, and documentation.
 
 ### Why?
 
@@ -199,7 +207,7 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 - Join tokens last 6 hours and travel in the `Authorization: Bearer` header; TURN credentials last 1 hour.
 - Security headers: CSP, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, and a self-only Permissions-Policy.
 - Chat renders as text only (no HTML execution) with length and rate caps.
-- **End-to-end encryption (E2EE):** in an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted hash.
+- **End-to-end encryption (E2EE):** in an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 30 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops.
 - A browser without encryption support gets a clear warning and joins unencrypted only by its own explicit choice; the "no end-to-end encryption" badge is visible to everyone and there is no silent unencrypted path.
 - Honest limits: names, join/leave times and IPs are visible to Cloudflare; audio, video and chat content is not. Any participant can record their screen. Because the page comes from the server, trusting the page code is the same limit as every web E2EE; the code is open source so it can be checked.
 
