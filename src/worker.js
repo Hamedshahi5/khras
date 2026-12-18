@@ -1306,12 +1306,9 @@ const PAGE = `<!doctype html>
   .flipFab:disabled { opacity:.55; }
   /* دکمه‌ی چرخش داخل جریان نوار لابی است تا هیچ‌وقت روی قرص‌ها نیفتد */
   #lobbyFlipBtn { position:relative; align-self:flex-end; flex:none; width:52px; height:52px; }
-  .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
-  #grid[data-remotes="0"] .tile.local .flipFab,
-  .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
-  /* دکمه‌ی چرخش روی گوشه‌ی بیرونی کاشی کوچک است، نه داخل تصویر */
-  .tile.local.pip .flipFab { width:44px; height:44px; bottom:-16px; inset-inline-end:-16px; }
-  .tile.local.pip .flipFab svg { width:23px; height:23px; }
+  /* دکمه‌ی چرخش کنار اسم و سمت راست آن است، در همه‌ی حالت‌ها */
+  .tile.local .label .flipFab { position:static; flex:none; width:44px; height:44px; }
+  .tile.local .label .flipFab svg { width:23px; height:23px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
@@ -1379,7 +1376,7 @@ const PAGE = `<!doctype html>
   .tile.local { order:99; }
   .tile.local.pip, .tile.pip-remote { position:fixed; z-index:15; width:104px; aspect-ratio:3/4;
               overflow:visible;
-              inset-inline-end:44px; bottom:calc(170px + env(safe-area-inset-bottom));
+              inset-inline-end:44px; bottom:calc(200px + env(safe-area-inset-bottom));
               border-radius:18px; border:1.5px solid rgba(255,184,77,.75);
               box-shadow:0 8px 28px rgba(0,0,0,.65);
               touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none;
@@ -1389,13 +1386,13 @@ const PAGE = `<!doctype html>
   .tile.local.pip video, .tile.pip-remote video,
   .tile.local.pip .empty, .tile.pip-remote .empty { border-radius:18px; }
   .tile.local.pip .label, .tile.pip-remote .label { display:flex;
-              top:calc(100% + 26px); bottom:auto;
+              top:calc(100% + 8px); bottom:auto;
               left:50%; right:auto; transform:translateX(-50%);
-              justify-content:center; padding:4px 10px; font-size:11.5px;
-              background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.35);
-              max-width:calc(100% + 72px); z-index:5; pointer-events:none; }
-  .tile.local.pip .label span:last-child, .tile.pip-remote .label span:last-child {
-              overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+              justify-content:center; padding:0; font-size:11.5px;
+              max-width:calc(100% + 110px); z-index:5; pointer-events:none; }
+  .tile.local.pip .label .flipFab { pointer-events:auto; }
+  .tile.local.pip .namePill, .tile.pip-remote .namePill { padding:4px 10px;
+              background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.35); }
   .pipResize { display:none; position:absolute; z-index:6; top:0; left:0; width:34px; height:34px;
               cursor:nwse-resize; touch-action:none; }
   .pipResize::before { content:""; position:absolute; top:7px; left:7px; width:14px; height:14px;
@@ -1404,40 +1401,31 @@ const PAGE = `<!doctype html>
   .tile.local.pip .pipResize, .tile.pip-remote .pipResize { display:block; }
   .tile.local.pip .empty span, .tile.pip-remote .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
   .tile.local.expanded { position:fixed; inset:0; z-index:14; }
-  .tile.local.expanded .flipFab,
-  #grid[data-remotes="0"] .tile.local .flipFab,
-  .tile.local:not(.pip) .flipFab {
-    bottom:calc(108px + env(safe-area-inset-bottom));
-    inset-inline-start:16px; inset-inline-end:auto;
-    width:52px; height:52px; z-index:30; }
   .tile .empty { position:absolute; inset:0; z-index:1; display:flex; align-items:center; justify-content:center;
               background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   .tile .empty span { width:96px; height:96px; border-radius:50%; border:3px solid var(--amber);
              background:rgba(255,184,77,.08); display:flex; align-items:center; justify-content:center;
              font-size:42px; font-weight:800; color:var(--amber); }
-  /* اسم همه‌جا وسط کاشی است: ویدیو روشن پایینِ وسط، خاموش زیر آواتار */
+  /* اسم همه‌ی کاشی‌ها پایین کاشی است، نه وسط و نه زیر آواتار؛
+     دکمه‌ی چرخش کنار اسم و سمت راست آن می‌نشیند (direction:ltr روی ردیف) */
   .tile .label { position:absolute; z-index:2; bottom:12px; left:50%; transform:translateX(-50%);
-                 display:flex; gap:7px; justify-content:center;
-                 align-items:center; background:rgba(0,0,0,.55); padding:5px 13px;
-                 border-radius:999px; font-size:13px; max-width:82%; white-space:nowrap;
-                 overflow:hidden; text-overflow:ellipsis; }
-  .tile .label span:last-child { overflow:hidden; text-overflow:ellipsis; min-width:0; }
-  .tile:not(.pip):not(.pip-remote):has(.empty:not([style*="none"])) .label {
-                 top:calc(50% + 58px); bottom:auto; }
+                 display:flex; gap:8px; justify-content:center; direction:ltr;
+                 align-items:center; font-size:13px; max-width:calc(100% - 16px);
+                 white-space:nowrap; }
+  .tile .namePill { display:flex; gap:7px; align-items:center; min-width:0;
+                 background:rgba(0,0,0,.55); padding:5px 13px; border-radius:999px;
+                 direction:rtl; }
+  html[lang="en"] .tile .namePill { direction:ltr; }
+  .tile .nameText { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
-  /* در گرید، دکمه‌ی چرخش بالای برچسب اسم کاشی خودی می‌نشیند تا اسم وسط و کامل دیده شود */
-  #grid[data-cols="2"] .tile.last-row.local:not(.pip) .flipFab {
-                 bottom:calc(152px + env(safe-area-inset-bottom)); }
-  #grid[data-cols="2"] .tile.last-row.local .label { max-width:calc(100% - 24px); }
-  .tile.last-row:has(.empty:not([style*="none"])) .label { bottom:auto; }
+  /* ردیف اسم کاشی خودی بلندتر است (دکمه‌ی چرخش)؛ پایین‌تر می‌نشیند تا
+     قرص اسم با اسم بقیه‌ی ردیف آخر هم‌خط شود */
+  .tile.last-row.local:not(.pip) .label { bottom:calc(96px + env(safe-area-inset-bottom)); }
+  #grid[data-cols="2"] .tile .label { max-width:calc(100% - 12px); }
   #grid.spotlight .tile .label { bottom:12px; }
-  #grid.spotlight .tile:has(.empty:not([style*="none"])) .label { bottom:auto; }
-  #grid[data-remotes="0"] .tile.local .label,
-  #grid[data-remotes="1"] .tile.local:not(.pip) .label { display:none; }
-  .tile.local.expanded .label { display:flex; bottom:calc(112px + env(safe-area-inset-bottom));
-                 top:auto; max-width:calc(100% - 160px); }
-  .tile.local.expanded:has(.empty:not([style*="none"])) .label {
-                 top:calc(50% + 58px); bottom:auto; }
+  #grid.spotlight .tile.local:not(.spot) .label { bottom:6px; }
+  .tile.local.expanded .label { bottom:calc(104px + env(safe-area-inset-bottom));
+                 top:auto; max-width:calc(100% - 24px); }
   .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--amber); }
   .dot.on { background:#ffb84d; } .dot.off { background:var(--red); }
   .tile .badges { position:absolute; z-index:2; top:calc(66px + env(safe-area-inset-top)); inset-inline-start:12px;
@@ -1448,7 +1436,7 @@ const PAGE = `<!doctype html>
                pointer-events:none; animation:flyUp 2.4s ease-out forwards; }
   @keyframes flyUp { 0%{transform:translate(-50%,0) scale(.6);opacity:0}
                      15%{opacity:1} 100%{transform:translate(-50%,-46vh) scale(1.25);opacity:0} }
-  #waiting { position:fixed; z-index:14; inset-inline:0; bottom:calc(112px + env(safe-area-inset-bottom));
+  #waiting { position:fixed; z-index:14; inset-inline:0; bottom:calc(156px + env(safe-area-inset-bottom));
               display:none; justify-content:center; pointer-events:none; }
   #waiting span { background:rgba(10,10,10,.78); border:1px solid #2a2a2a; border-radius:999px;
               padding:9px 18px; font-size:13.5px; color:#e8e8e8; }
@@ -2098,7 +2086,7 @@ function clampPip(tile) {
   var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
   /* جا برای اسم زیر کاشی و دکمه‌ی چرخش گوشه‌ی بیرونی رزرو می‌شود */
   pipPos.x = Math.min(Math.max(44, pipPos.x), Math.max(44, innerWidth - w - 44));
-  pipPos.y = Math.min(Math.max(72, pipPos.y), Math.max(72, innerHeight - h - 64));
+  pipPos.y = Math.min(Math.max(72, pipPos.y), Math.max(72, innerHeight - h - 112));
   tile.style.left = pipPos.x + "px"; tile.style.top = pipPos.y + "px";
   tile.style.right = "auto"; tile.style.bottom = "auto";
 }
@@ -2162,7 +2150,7 @@ function attachPip(tile, isLocal) {
         var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
         if (pipPos.x < 84) pipPos.x = 44;
         else if (pipPos.x > innerWidth - w - 84) pipPos.x = innerWidth - w - 44;
-        var dockTop = innerHeight - h - 170;
+        var dockTop = innerHeight - h - 200;
         if (pipPos.y > dockTop - 40) pipPos.y = Math.max(72, dockTop);
         if (pipPos.y < 72) pipPos.y = 72;
         clampPip(tile);
@@ -2247,8 +2235,9 @@ function makeTile(name, isLocal) {
   var badges = document.createElement("div"); badges.className = "badges";
   var label = document.createElement("div"); label.className = "label";
   var dot = document.createElement("span"); dot.className = "dot" + (isLocal ? " on" : "");
-  var text = document.createElement("span"); text.textContent = name;
-  label.appendChild(dot); label.appendChild(text);
+  var text = document.createElement("span"); text.className = "nameText"; text.textContent = name;
+  var pill = document.createElement("span"); pill.className = "namePill";
+  pill.appendChild(dot); pill.appendChild(text); label.appendChild(pill);
   tile.appendChild(empty); tile.appendChild(video); tile.appendChild(badges); tile.appendChild(label);
   if (isLocal) {
     var flip = document.createElement("button");
@@ -2256,7 +2245,7 @@ function makeTile(name, isLocal) {
     flip.setAttribute("aria-label", t("flipCam")); flip.title = t("flipCam");
     flip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg>';
     flip.onclick = function () { flipCamera(); };
-    tile.appendChild(flip);
+    label.appendChild(flip);
     tile.classList.toggle("rear", facing !== "user");
   }
   attachPip(tile, isLocal);
