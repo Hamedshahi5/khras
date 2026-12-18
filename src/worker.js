@@ -3931,7 +3931,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v26";
+const CACHE = "khras-shell-v27";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -5370,6 +5370,8 @@ var myIdentity = null;      // { privateKey, pub } موقت همین صفحه
 var identityPromise = null;
 var myUid = null, myJoinedAt = 0;
 var epochKeys = new Map();  // فقط دوره‌ی جاری + قبلیِ در حال گذار
+var historyEpochKeys = new Map(); // کلید دوره‌های قبلی همین صفحه، فقط برای خواندن تاریخچه‌ی چت
+function archiveEpochKeys() { epochKeys.forEach(function (v, k) { historyEpochKeys.set(k, v); }); while (historyEpochKeys.size > 24) historyEpochKeys.delete(historyEpochKeys.keys().next().value); }
 var currentEpochId = null;
 var prevEpochId = null, prevEpochUntil = 0, epochPruneTimer = null;
 var epochSeqOut = 0;        // شماره‌ی ترتیبی توزیع من (ضد بازپخش)
@@ -5657,7 +5659,7 @@ function pruneEpochs() {
   var keep = new Set();
   if (currentEpochId !== null) keep.add(currentEpochId);
   if (prevEpochId !== null && Date.now() < prevEpochUntil) keep.add(prevEpochId);
-  epochKeys.forEach(function (v, k) { if (!keep.has(k)) epochKeys.delete(k); });
+  epochKeys.forEach(function (v, k) { if (!keep.has(k)) { historyEpochKeys.set(k, v); epochKeys.delete(k); } }); while (historyEpochKeys.size > 24) historyEpochKeys.delete(historyEpochKeys.keys().next().value);
   if (prevEpochId !== null && !keep.has(prevEpochId)) prevEpochId = null;
   if (e2eeWorker) e2eeWorker.postMessage(
     { type: "epochs-keep", keep: Array.from(keep) });
@@ -5695,6 +5697,7 @@ function setEpoch(epochId, keyBytes, meta) {
 function dropEpochs() {
   epochGeneration += 1;
   cancelDistribution();
+  archiveEpochKeys();
   epochKeys.clear();
   currentEpochId = null; prevEpochId = null; prevEpochUntil = 0;
   currentEpochLevel = 0; currentEpochSig = null; currentEpochRh = null;
@@ -7360,6 +7363,7 @@ function epochKeyFor(epoch) {
   if (id === currentEpochId) return epochKeys.get(id) || null;
   if (id === prevEpochId && Date.now() < prevEpochUntil)
     return epochKeys.get(id) || null;
+  return historyEpochKeys.get(id) || null;
   return null;
 }
 async function decryptChat(msg) {
