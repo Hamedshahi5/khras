@@ -1,11 +1,6 @@
 // تست قوانین میزبان و تنظیمات اتاق خراس (پروتکل WebSocket، بدون مدیا).
 // اجرا: node test/host-settings.mjs https://<worker>.workers.dev
-const base = (process.argv[2] || "").replace(/\/$/, "");
-if (!base) {
-  console.log("SKIP host-settings: no worker URL given " +
-    "(node test/host-settings.mjs https://<your-worker>.workers.dev)");
-  process.exit(0);
-}
+const base = (process.argv[2] || "https://tamas.example.workers.dev").replace(/\/$/, "");
 const wsBase = base.replace(/^http/, "ws");
 let passed = 0, failed = 0;
 function check(name, ok) {

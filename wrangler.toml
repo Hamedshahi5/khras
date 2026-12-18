@@ -1,9 +1,7 @@
 # Khras — Cloudflare Worker config.
 # This file is safe to commit: it contains no secrets and no personal data.
-# Secrets are set with `npx wrangler secret put` (or pasted on the
+# Secrets are set with `wrangler secret put` (or pasted on the
 # Deploy to Cloudflare setup page). See README "Setup".
-# The Telegram bot in bot/ is a separate Worker and is not deployed by this
-# config or by the Deploy to Cloudflare button.
 name = "khras"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
@@ -17,9 +15,18 @@ class_name = "CallRoom"
 tag = "v1"
 new_sqlite_classes = ["CallRoom"]
 
-# Required secrets (the deploy button asks for these; TURN is optional and
-# only listed in .dev.vars.example):
+# Required secrets (set with `wrangler secret put <NAME>`; TURN is optional):
 #   SFU_APP_ID      Cloudflare Realtime SFU app id
 #   SFU_APP_SECRET  Cloudflare Realtime SFU app secret
+#   BOT_TOKEN       Telegram bot token from BotFather
+#   AUTH_SECRET     long random string for signing session cookies
+#   WEBHOOK_SECRET  long random string checked on the Telegram webhook
+#   TURN_KEY_ID / TURN_KEY_SECRET  optional TURN fallback
 [secrets]
-required = ["SFU_APP_ID", "SFU_APP_SECRET"]
+required = ["SFU_APP_ID", "SFU_APP_SECRET", "BOT_TOKEN", "AUTH_SECRET", "WEBHOOK_SECRET"]
+
+[vars]
+# Public (non-secret) configuration for the Telegram-approved fork:
+BOT_USERNAME = ""        # bot username without @, e.g. "khras_hamed_bot"
+ADMIN_TELEGRAM_ID = ""   # numeric Telegram user id of the admin
+APP_URL = ""             # public https URL of this Worker, e.g. "https://khras.<sub>.workers.dev"

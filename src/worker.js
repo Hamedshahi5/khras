@@ -6,35 +6,430 @@
 // همان اتاق؛ نام trackها را سرور می‌سازد و پیام «published» از مرورگر پذیرفته نمی‌شود.
 
 const MAX_PEERS = 8;
-const MAX_UNJOINED = 4;
+const MAX_PEERS_PER_UID = 3;
+// سقف کلی سوکت‌های واردنشده بالاست تا یک نفر با چند سوکت درِ اتاق را نبندد؛
+// سقف واقعی per-uid/per-IP در خود اتاق اعمال می‌شود.
+const MAX_UNJOINED = 16;
+const MAX_UNJOINED_PER_UID = 3;
+const MAX_UNJOINED_PER_IP = 6;
 const JOIN_TIMEOUT_MS = 15000;
+// بازبینی دوره‌ای سمت سرور: لغو دسترسی و انباشت مصرف بدون ping هم انجام می‌شود.
+const PERIODIC_MS = 30000;
+const AUTH_CACHE_MS = 10000;
+const AUTH_TRANSIENT_GRACE_MS = 90000;
+const USAGE_TRANSIENT_GRACE_MS = 90000;
+const LOCK_QUEUE_CAP = 64;
+const INTERNAL_QUEUE_CAP = 256;
+const LOCK_OP_DEADLINE_MS = 10000;
+const MAX_PUBLISH_PER_SLOT = 24;
+const MAX_EPOCH_SEQ = 1000000;
+const MAX_EPOCH_SEQ_JUMP = 1000;
+const MAX_CHAT_HISTORY_BYTES = 48 * 1024;
+const MAX_NONCES = 1000;
+const MAX_PENDING_USERS = 500;
+const MAX_RATE_RECORDS = 2048;
+const MAX_CLOSING_TRACKS = 1024;
+const CLOSING_TRACK_TTL_MS = 6 * 60 * 60 * 1000;
+const CLAIM_CAP_MINUTES = 15;
 const ROOM_RE = /^[A-Za-z0-9-]{10,32}$/; // فقط کدهای ساخته‌شده‌ی ۱۰+ حرفی
 const SFU_BASE = "https://rtc.live.cloudflare.com/v1";
 const TOKEN_TTL_MS = 6 * 60 * 60 * 1000; // توکن ورود: ۶ ساعت
-const RESUME_TTL_MS = 60 * 60 * 1000; // توکن بازگشت: ۱ ساعت، با هر بازگشت می‌چرخد
-const USAGE_ACCRUE_INTERVAL_MS = 25000; // حداقل فاصله‌ی ثبت مصرف هر حاضر
-const USAGE_ALARM_MS = 60000; // ثبت دوره‌ای مصرف برای حاضرها حتی بدون ping
 const TURN_TTL_S = 3600; // اعتبار TURN: ۱ ساعت
-// سقف مصرف داخلی: هر دقیقه‌ی شرکت‌کننده ≈ ۴۵ مگابایت خروجی (چند جریان ویدیو)،
-// پس ۱۷٬۰۰۰ دقیقه ≈ ۷۶۵ گیگابایت؛ پیش از رسیدن به ۱۰۰۰ گیگ رایگان، اتاق تازه بسته می‌شود.
-const USAGE_CAP_MINUTES = 17000;
-const USAGE_MB_PER_MINUTE = 45; // برآورد خروجی هر دقیقه‌ی شرکت‌کننده
-const USAGE_CAP_GB = USAGE_CAP_MINUTES * USAGE_MB_PER_MINUTE / 1000; // ≈۷۶۵ گیگ
+// سقف مصرف داخلی وزن‌دار: هر واحد ≈ ۴۵ مگابایت خروجی؛
+// ۱۲٬۰۰۰ واحد ≈ ۵۴۰ گیگابایت، با حاشیه‌ی امن پیش از ۱۰۰۰ گیگ رایگان.
+const USAGE_CAP_UNITS = 12000;
+const SESSION_COOKIE = "khras_session";
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LOGIN_NONCE_TTL_MS = 10 * 60 * 1000;
 const EMPTY_ROOM_TTL_MS = 10 * 60 * 1000;
-// رمز اتاق: سقف تلاش اشتباه در هر پنجره؛ بعد از سقف، رمز اصلاً بررسی نمی‌شود
-// (حتی رمز درست) تا حدس‌زدن متوقف شود. سقف هر منبع جدا از سقف کل اتاق است
-// تا یک مهاجم نتواند بقیه را برای همیشه قفل کند؛ پنجره که بگذرد، باز می‌شود.
-const PW_WINDOW_MS = 10 * 60 * 1000;
-const PW_MAX_PER_SOURCE = 10;
-// سقف کل اتاق فقط پشتوانه‌ی حمله‌ی توزیع‌شده است؛ بالا نگه داشته می‌شود تا
-// چند منبع/مهاجم نتوانند با ۳۰ تلاش رمز را برای همه قفل کنند.
-const PW_MAX_PER_ROOM = 200;
-const PW_PBKDF2_ITER = 100000; // سقف مجاز PBKDF2 در Workers
-const PUB_COORD_RE = /^[A-Za-z0-9_-]{43}$/; // مختصات P-256: ۳۲ بایت base64url بدون padding
-const REJECT_COOLDOWN_MS = 5 * 60 * 1000;
 const REACTIONS = ["❤️", "👍", "👏", "😂", "🎉"];
 const SLOTS = { audio: "audio", video: "video", screen: "video" };
-const DEFAULT_SETTINGS = { locked: false, maxPeers: MAX_PEERS, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
+const DEFAULT_SETTINGS = { locked: false, maxPeers: MAX_PEERS, chatOn: true, hasPassword: false };
+// هر واحد وزن‌دار ≈ ۴۵ مگابایت خروجی؛ برآورد گیگ نشان مصرف از همین می‌آید.
+const USAGE_MB_PER_UNIT = 45;
+// رمز اختیاری اتاق (لایه‌ی دوم): PBKDF2-SHA256 با سقف تکرار مجاز Workers؛
+// تلاش پیش از بررسی رمز رزرو/شمرده می‌شود تا حدس هم‌زمان از سقف رد نشود.
+const PW_PBKDF2_ITER = 100000;
+const PW_WINDOW_MS = 10 * 60 * 1000;
+// منبع اصلی uid احرازشده است: سقف per-source سخت و سقف کلی اتاق شل است تا
+// یک نفر با حدس‌های خودش بقیه‌ی مهمان‌ها را قفل نکند.
+const PW_MAX_PER_SOURCE = 5;
+const PW_MAX_PER_ROOM = 60;
+const PW_MIN_LEN = 8;
+const PW_MAX_LEN = 64;
+// سقف بدنه‌ی JSON: SDP تا ۶۴KB است، پس API رسانه ۱۲۸KB جا دارد؛ بقیه کوچک‌تر.
+const MAX_API_BODY_BYTES = 128 * 1024;
+const MAX_SMALL_BODY_BYTES = 16 * 1024;
+const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+
+// هسته‌ی رمزنگاری دوره‌ای (epoch): همین متن عیناً داخل صفحه و داخل Worker
+// رسانه هم می‌رود تا کد تست‌شده همان کد اجراشده باشد. String.raw لازم است تا
+// بک‌اسلش‌های متن منبع در template literal صفحه خراب نشوند.
+// مدل: هر مرورگر جفت‌کلید موقت ECDH P-256 دارد (خصوصی غیرقابل‌استخراج)؛
+// توزیع‌کننده (میزبان توانمند، وگرنه قدیمی‌ترین عضو توانمند) با هر تغییر
+// عضویت کلید دوره‌ی تصادفی تازه می‌سازد و برای هر عضو توانمند با راز مشترک
+// ECDH+HKDF رمز می‌کند. سرور فقط ciphertext بسته‌ها را ردوبدل می‌کند.
+const EPOCH_CRYPTO_SRC = String.raw`
+function khrasEpochFactory() {
+  var enc = new TextEncoder();
+  var dec = new TextDecoder();
+  function b64u(bytes) {
+    var bin = "";
+    bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+    return btoa(bin).split("+").join("-").split("/").join("_").split("=").join("");
+  }
+  function unb64u(str) {
+    var s = String(str).split("-").join("+").split("_").join("/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function concat(a, b) {
+    var out = new Uint8Array(a.length + b.length);
+    out.set(a, 0); out.set(b, a.length);
+    return out;
+  }
+  async function hkdfKey(ikm, salt, info) {
+    var base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode(salt), info: enc.encode(info) },
+      base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  async function generateIdentity() {
+    var pair = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    var jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+    return { privateKey: pair.privateKey, pub: { x: jwk.x, y: jwk.y } };
+  }
+  function importPub(pub) {
+    return crypto.subtle.importKey("jwk",
+      { kty: "EC", crv: "P-256", x: pub.x, y: pub.y, ext: true },
+      { name: "ECDH", namedCurve: "P-256" }, false, []);
+  }
+  // ctx زمینه‌ی بسته است: کد اتاق + هش roster؛ بسته‌ی اتاق/عضویت دیگر
+  // اینجا باز نمی‌شود و توزیع‌کننده‌ی بدخواه نمی‌تواند roster جدا بسازد.
+  async function wrapAesKey(myPriv, peerPub, epoch, seq, fromId, toId, ctx) {
+    var shared = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: await importPub(peerPub) }, myPriv, 256);
+    return hkdfKey(new Uint8Array(shared), "khras-wrap-v3",
+      "wrap|" + fromId + "|" + toId + "|" + epoch + "|" + seq + "|" + (ctx || ""));
+  }
+  function wrapAad(epoch, seq, fromId, toId, ctx) {
+    return enc.encode("khras-epoch-v3|" + fromId + "|" + toId + "|" + epoch +
+      "|" + seq + "|" + (ctx || ""));
+  }
+  async function wrapEpoch(myPriv, peerPub, epoch, seq, fromId, toId, epochKeyBytes, ctx) {
+    var key = await wrapAesKey(myPriv, peerPub, epoch, seq, fromId, toId, ctx);
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv, additionalData: wrapAad(epoch, seq, fromId, toId, ctx) },
+      key, epochKeyBytes);
+    return { iv: b64u(iv), ct: b64u(new Uint8Array(ct)) };
+  }
+  async function unwrapEpoch(myPriv, senderPub, epoch, seq, fromId, toId, iv, ct, ctx) {
+    try {
+      var key = await wrapAesKey(myPriv, senderPub, epoch, seq, fromId, toId, ctx);
+      var pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64u(iv),
+          additionalData: wrapAad(epoch, seq, fromId, toId, ctx) },
+        key, unb64u(ct));
+      var out = new Uint8Array(pt);
+      return out.length === 32 ? out : null;
+    } catch (e) { return null; }
+  }
+  function chatKey(epochKeyBytes) {
+    return hkdfKey(epochKeyBytes, "khras-epoch-v2", "khras-chat-v2");
+  }
+  async function chatEncrypt(epochKeyBytes, epoch, fromId, text, mid) {
+    var key = await chatKey(epochKeyBytes);
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv,
+        additionalData: enc.encode("khras-chat-v3|" + epoch + "|" + fromId +
+          "|" + (mid || "")) },
+      key, enc.encode(text));
+    return { epoch: epoch >>> 0, iv: b64u(iv), ct: b64u(new Uint8Array(ct)) };
+  }
+  async function chatDecrypt(epochKeyBytes, epoch, fromId, iv, ct, mid) {
+    try {
+      var key = await chatKey(epochKeyBytes);
+      var pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64u(iv),
+          additionalData: enc.encode("khras-chat-v3|" + epoch + "|" + fromId +
+            "|" + (mid || "")) },
+        key, unb64u(ct));
+      return dec.decode(pt);
+    } catch (e) { return null; }
+  }
+  async function dmAesKey(myPriv, peerPub, fromId, toId) {
+    var shared = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: await importPub(peerPub) }, myPriv, 256);
+    return hkdfKey(new Uint8Array(shared), "khras-dm-v1",
+      "dm|" + fromId + "|" + toId);
+  }
+  function dmAad(fromId, toId, mid) {
+    return enc.encode("khras-dm-v2|" + fromId + "|" + toId + "|" + (mid || ""));
+  }
+  async function dmEncrypt(myPriv, peerPub, fromId, toId, text, mid) {
+    var key = await dmAesKey(myPriv, peerPub, fromId, toId);
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv, additionalData: dmAad(fromId, toId, mid) },
+      key, enc.encode(text));
+    return { iv: b64u(iv), ct: b64u(new Uint8Array(ct)) };
+  }
+  async function dmDecrypt(myPriv, peerPub, fromId, toId, iv, ct, mid) {
+    try {
+      var key = await dmAesKey(myPriv, peerPub, fromId, toId);
+      var pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64u(iv), additionalData: dmAad(fromId, toId, mid) },
+        key, unb64u(ct));
+      return dec.decode(pt);
+    } catch (e) { return null; }
+  }
+  function frameKey(epochKeyBytes, senderId, slot) {
+    return hkdfKey(epochKeyBytes, "khras-epoch-v2",
+      "khras-frame-v2|" + senderId + "|" + slot);
+  }
+  function frameHeader(epoch, counter, clearLen) {
+    var h = new Uint8Array(12);
+    h[0] = 0x4b; h[1] = 0x45; h[2] = 2; h[3] = clearLen & 0xff;
+    var dv = new DataView(h.buffer);
+    dv.setUint32(4, epoch >>> 0);
+    dv.setUint32(8, counter >>> 0);
+    return h;
+  }
+  function frameNonce(epoch, counter) {
+    var n = new Uint8Array(12);
+    var dv = new DataView(n.buffer);
+    dv.setUint32(4, epoch >>> 0);
+    dv.setUint32(8, counter >>> 0);
+    return n;
+  }
+  async function frameEncrypt(key, epoch, counter, data, clearLen) {
+    var clear = Math.min(clearLen, data.length);
+    var head = frameHeader(epoch, counter, clear);
+    var aad = concat(data.slice(0, clear), head);
+    var ct = new Uint8Array(await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: frameNonce(epoch, counter), additionalData: aad },
+      key, data.slice(clear)));
+    return concat(concat(data.slice(0, clear), ct), head);
+  }
+  function parseFrame(data) {
+    if (!data || data.length < 29) return null;
+    var head = data.slice(data.length - 12);
+    if (head[0] !== 0x4b || head[1] !== 0x45 || head[2] !== 2) return null;
+    var dv = new DataView(head.buffer, head.byteOffset, 12);
+    return { epoch: dv.getUint32(4), counter: dv.getUint32(8), clear: head[3], head: head };
+  }
+  async function frameDecrypt(key, data) {
+    var parsed = parseFrame(data);
+    if (!parsed) return null;
+    var clear = Math.min(parsed.clear, data.length - 28);
+    if (clear < 0) return null;
+    try {
+      var aad = concat(data.slice(0, clear), parsed.head);
+      var pt = new Uint8Array(await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: frameNonce(parsed.epoch, parsed.counter),
+          additionalData: aad },
+        key, data.slice(clear, data.length - 12)));
+      return { epoch: parsed.epoch, counter: parsed.counter,
+               data: concat(data.slice(0, clear), pt) };
+    } catch (e) { return null; }
+  }
+  function pubStr(pub) { return pub && pub.x && pub.y ? pub.x + "." + pub.y : "nopub"; }
+  function capable(m) { return !!(m && m.pub && m.pub.x && m.pub.y && !m.plain); }
+  function distributorOrder(members) {
+    var list = (members || []).filter(capable);
+    list.sort(function (a, b) {
+      // چت‌تنها توزیع‌کننده نمی‌شود مگر هیچ عضو تماس توانمندی نباشد؛
+      // اولویت قطعی: تماس، میزبان توانمند، قدیمی‌ترین، شناسه.
+      var chatDiff = (a.chatOnly ? 1 : 0) - (b.chatOnly ? 1 : 0);
+      if (chatDiff) return chatDiff;
+      var hostDiff = (b.host ? 1 : 0) - (a.host ? 1 : 0);
+      if (hostDiff) return hostDiff;
+      var joinDiff = (a.joinedAt || 0) - (b.joinedAt || 0);
+      if (joinDiff) return joinDiff;
+      return String(a.id) < String(b.id) ? -1 : 1;
+    });
+    return list.map(function (m) { return m.id; });
+  }
+  // skip=0 توزیع‌کننده‌ی اصلی؛ skip=1,2,... جایگزین‌ها بعد از مهلت چرخش.
+  // سطح‌ها چرخه‌ای‌اند: بعد از آخرین عضو دوباره نوبت اصلی می‌شود تا یک
+  // جایگزین خراب برای همیشه توزیع را قفل نکند.
+  function pickDistributor(members, skip) {
+    var order = distributorOrder(members);
+    if (!order.length) return null;
+    var level = Math.max(0, Math.floor(skip || 0));
+    return order[level % order.length];
+  }
+  function rosterRows(members) {
+    return (members || []).map(function (m) {
+      return (m.uid || "") + "|" + pubStr(m.pub) + "|" + (m.plain ? 1 : 0);
+    }).sort();
+  }
+  async function rosterHash(members) {
+    var digest = new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", enc.encode("khras-roster-v1\n" + rosterRows(members).join("\n"))));
+    return b64u(digest.slice(0, 18));
+  }
+  async function epochKeyHash(epochKeyBytes) {
+    if (!epochKeyBytes) return "nokey";
+    var digest = new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", epochKeyBytes));
+    return b64u(digest.slice(0, 18));
+  }
+  function membershipSig(members) {
+    var rows = (members || []).map(function (m) {
+      return [m.id, m.uid || "", pubStr(m.pub), m.plain ? 1 : 0, m.host ? 1 : 0].join("|");
+    }).sort();
+    return rows.join(";") + "#dist=" + pickDistributor(members);
+  }
+  // کد تأیید ۲۰ رقمی گروه‌بندی‌شده (عدد صحیح digest پیمانه‌ی ۱۰^۲۰،
+  // حدود ۶۶ بیت)، گره‌خورده به کد اتاق، roster (uid+pub+plain اعضا) و
+  // هش کلید دوره‌ی جاری: توزیع‌کننده‌ی بدخواه که به زیرگروه‌ها کلید
+  // متفاوت بدهد (split-view) کد متفاوت می‌سازد.
+  async function verifyCode(members, roomCode, epochKeyBytes) {
+    var digest = new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", enc.encode("khras-verify-v4\n" + (roomCode || "") + "\n" +
+        rosterRows(members).join("\n") + "\n" +
+        (await epochKeyHash(epochKeyBytes)))));
+    // تبدیل عدد صحیح ۱۲ بایت اول digest به دهدهی بدون BigInt؛
+    // ۲۰ رقم پایانی همان عدد پیمانه‌ی ۱۰^۲۰ است.
+    var dec = [0];
+    for (var i = 0; i < 12; i++) {
+      var carry = digest[i];
+      for (var j = 0; j < dec.length; j++) {
+        var v = dec[j] * 256 + carry;
+        dec[j] = v % 10;
+        carry = Math.floor(v / 10);
+      }
+      while (carry) { dec.push(carry % 10); carry = Math.floor(carry / 10); }
+    }
+    var digits = dec.reverse().join("");
+    while (digits.length < 20) digits = "0" + digits;
+    digits = digits.slice(-20);
+    return [0, 4, 8, 12, 16].map(function (o) {
+      return digits.slice(o, o + 4);
+    }).join(" ");
+  }
+  var MAX_EPOCH_SEQ = 1000000;
+  var MAX_EPOCH_SEQ_JUMP = 1000;
+  function createReplayGuard() {
+    var seen = {};
+    return {
+      // check بدون مصرف؛ commit فقط بعد از رمزگشایی موفق تا بسته‌ی خراب
+      // seq را نسوزاند و بسته‌ی سالم بعدی رد نشود. سقف و پرش seq همان
+      // سقف سرور است تا seq نجومی گارد گیرنده را برای همیشه نسوزاند.
+      check: function (fromId, seq) {
+        if (!Number.isInteger(seq) || seq < 1 || seq > MAX_EPOCH_SEQ)
+          return false;
+        if (seen[fromId] === undefined) return true; // سابقه‌ی پیش از ورود من
+        return seq > seen[fromId] &&
+          seq <= seen[fromId] + MAX_EPOCH_SEQ_JUMP;
+      },
+      commit: function (fromId, seq) {
+        if (this.check(fromId, seq)) seen[fromId] = seq;
+      },
+      accept: function (fromId, seq) {
+        if (!this.check(fromId, seq)) return false;
+        this.commit(fromId, seq);
+        return true;
+      },
+      reset: function () { seen = {}; }
+    };
+  }
+  // شناسه‌های دیده‌شده‌ی پیام (چت/DM): تکراری = بازپخش، رد می‌شود.
+  function createSeenIds(limit) {
+    var seen = new Set(), order = [];
+    var cap = limit || 2000;
+    return {
+      accept: function (key) {
+        if (!key || seen.has(key)) return false;
+        seen.add(key); order.push(key);
+        while (order.length > cap) seen.delete(order.shift());
+        return true;
+      },
+      has: function (key) { return seen.has(key); },
+      delete: function (key) { seen.delete(key); },
+      reset: function () { seen.clear(); order = []; }
+    };
+  }
+  // ضد بازپخش فریم رسانه: شمارنده‌ی هر فرستنده/slot/دوره یکنواخت جلو
+  // می‌رود؛ پنجره‌ی لغزان ۱۲۸تایی جابه‌جایی شبکه را تحمل می‌کند ولی
+  // فریم تکراری یا خیلی قدیمی رد می‌شود.
+  function createCounterGuard() {
+    var state = new Map(); // key -> { hi, bits:Set }
+    return {
+      // check بدون مصرف؛ commit بعد از رمزگشایی موفق تا فریم خراب با
+      // شمارنده‌ی بالا پنجره را نسوزاند.
+      check: function (key, counter) {
+        if (!Number.isInteger(counter) || counter < 1) return false;
+        var st = state.get(key);
+        if (!st) return true;
+        if (counter > st.hi) return true;
+        return counter > st.hi - 128 && !st.bits.has(counter);
+      },
+      commit: function (key, counter) {
+        if (!this.check(key, counter)) return;
+        var st = state.get(key);
+        if (!st) { state.set(key, { hi: counter, bits: new Set([counter]) }); return; }
+        if (counter > st.hi) st.hi = counter;
+        st.bits.add(counter);
+        st.bits.forEach(function (c) { if (c <= st.hi - 128) st.bits.delete(c); });
+      },
+      accept: function (key, counter) {
+        if (!this.check(key, counter)) return false;
+        this.commit(key, counter);
+        return true;
+      },
+      reset: function () { state.clear(); },
+      forgetEpoch: function (epoch) {
+        var prefix = epoch + "|";
+        state.forEach(function (v, k) { if (k.indexOf(prefix) === 0) state.delete(k); });
+      }
+    };
+  }
+  return {
+    b64u: b64u, unb64u: unb64u, generateIdentity: generateIdentity,
+    wrapEpoch: wrapEpoch, unwrapEpoch: unwrapEpoch,
+    chatEncrypt: chatEncrypt, chatDecrypt: chatDecrypt,
+    dmEncrypt: dmEncrypt, dmDecrypt: dmDecrypt,
+    frameKey: frameKey, frameEncrypt: frameEncrypt,
+    frameDecrypt: frameDecrypt, parseFrame: parseFrame,
+    capable: capable, pickDistributor: pickDistributor,
+    distributorOrder: distributorOrder, rosterHash: rosterHash,
+    epochKeyHash: epochKeyHash,
+    membershipSig: membershipSig, verifyCode: verifyCode,
+    createReplayGuard: createReplayGuard, createSeenIds: createSeenIds,
+    createCounterGuard: createCounterGuard,
+    MAX_EPOCH_SEQ: MAX_EPOCH_SEQ, MAX_EPOCH_SEQ_JUMP: MAX_EPOCH_SEQ_JUMP
+  };
+}
+var KhrasEpoch = khrasEpochFactory();
+`;
+export const __epochCryptoSrc = EPOCH_CRYPTO_SRC;
+
+// کلید عمومی ECDH فقط به شکل JWK x/y معتبر پذیرفته می‌شود و به uid احرازشده‌ی
+// همان سوکت گره می‌خورد؛ سرور نمی‌تواند uid جعلی کنار کلید بگذارد.
+function sanitizePub(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const ok = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+  return ok(raw.x) && ok(raw.y) ? { x: raw.x, y: raw.y } : null;
+}
+// خوش‌فرمت بودن کافی نیست: نقطه باید واقعاً روی منحنی P-256 باشد، وگرنه
+// عضو plain می‌شود و نه توانمند است نه توزیع‌کننده‌ی کلید دوره.
+async function validatePub(raw) {
+  const pub = sanitizePub(raw);
+  if (!pub) return null;
+  try {
+    await crypto.subtle.importKey("jwk",
+      { kty: "EC", crv: "P-256", x: pub.x, y: pub.y, ext: true },
+      { name: "ECDH", namedCurve: "P-256" }, false, []);
+    return pub;
+  } catch (e) { return null; }
+}
 
 // تنظیمات اتاق فقط از میزبان پذیرفته می‌شود؛ مقادیر همیشه امن‌سازی می‌شوند.
 function sanitizeSettings(raw, base) {
@@ -42,8 +437,6 @@ function sanitizeSettings(raw, base) {
   if (raw && typeof raw === "object") {
     if (typeof raw.locked === "boolean") s.locked = raw.locked;
     if (typeof raw.chatOn === "boolean") s.chatOn = raw.chatOn;
-    if (typeof raw.e2ee === "boolean") s.e2ee = raw.e2ee;
-    if (typeof raw.publicRoom === "boolean") s.publicRoom = raw.publicRoom;
     if (typeof raw.hasPassword === "boolean") s.hasPassword = raw.hasPassword;
     const max = Math.floor(Number(raw.maxPeers));
     if (Number.isFinite(max)) s.maxPeers = Math.min(MAX_PEERS, Math.max(2, max));
@@ -51,11 +444,117 @@ function sanitizeSettings(raw, base) {
   return s;
 }
 
+// نام نمایشی: نویسه‌های کنترلی و جهت‌دهنده‌های نامرئی (bidi) حذف می‌شوند تا
+// اسم نتواند رابط بقیه را جابه‌جا یا جعل کند. کلاینت هم همین پاک‌سازی را دارد.
+function cleanName(raw, maxLen) {
+  const cleaned = String(raw || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .replace(/\s+/g, " ").trim().slice(0, maxLen || 24).trim();
+  return cleaned;
+}
+function isPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+// Origin اگر آمده باشد باید میزبان خود درخواست (دامنه‌ی workers.dev فعلی) یا
+// میزبان APP_URL باشد؛ نبودنش یعنی مشتری غیرمرورگری و به‌تنهایی رد نمی‌شود.
+// این جلوی CSWSH/CSRF مرورگری از سایت دیگر را می‌گیرد.
+function originOk(request, url, env) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  let host;
+  try {
+    const o = new URL(origin);
+    if (o.protocol !== "https:" && o.protocol !== "http:") return false;
+    host = o.host;
+  } catch (e) { return false; }
+  if (host === url.host) return true;
+  try {
+    if (env && env.APP_URL && new URL(env.APP_URL).host === host) return true;
+  } catch (e) { /* APP_URL نامعتبر: فقط میزبان درخواست */ }
+  return false;
+}
+// بدنه‌ی JSON با سقف اندازه و اعتبارسنجی شکل؛ خروجی { ok, body } یا خطا با status.
+async function readJsonBody(request, maxBytes) {
+  const declared = Number(request.headers.get("Content-Length") || 0);
+  if (declared > maxBytes) return { ok: false, status: 413, error: "body-too-large" };
+  let text;
+  try { text = await request.text(); } catch (e) {
+    return { ok: false, status: 400, error: "bad-json" };
+  }
+  if (new TextEncoder().encode(text).length > maxBytes) {
+    return { ok: false, status: 413, error: "body-too-large" };
+  }
+  let body;
+  try { body = JSON.parse(text); } catch (e) {
+    return { ok: false, status: 400, error: "bad-json" };
+  }
+  if (!isPlainObject(body)) return { ok: false, status: 400, error: "bad-json" };
+  return { ok: true, body };
+}
+// سطل نرخ درون‌حافظه‌ای پیش از getSession/صف: سیل درخواست اصلاً به DO
+// احراز هویت نمی‌رسد. این لایه جای سقف سراسری DO را نمی‌گیرد؛ فقط جلوی
+// مصرف بیهوده‌ی auth در همین isolate را می‌گیرد و خودش سقف حافظه دارد.
+const _preAuthBuckets = new Map();
+function preAuthRate(key, limit, windowMs) {
+  const now = Date.now();
+  let rec = _preAuthBuckets.get(key);
+  if (!rec || now >= rec.reset) rec = { count: 0, reset: now + windowMs };
+  rec.count += 1;
+  _preAuthBuckets.set(key, rec);
+  if (_preAuthBuckets.size > 4096) {
+    for (const [k, v] of _preAuthBuckets) {
+      if (now >= v.reset) _preAuthBuckets.delete(k);
+    }
+    while (_preAuthBuckets.size > 4096) {
+      _preAuthBuckets.delete(_preAuthBuckets.keys().next().value);
+    }
+  }
+  return rec.count <= limit;
+}
+async function cookieBucketKey(request) {
+  const raw = parseCookies(request)[SESSION_COOKIE] || "anon";
+  const digest = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(raw));
+  return bytesToHex(new Uint8Array(digest)).slice(0, 32);
+}
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function hexToBytes(hex) {
+  const clean = String(hex || "");
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+// مقایسه‌ی زمان‌ثابت هش‌ها: همه‌ی بایت‌ها همیشه بررسی می‌شوند.
+function timingSafeEqualHex(a, b) {
+  const x = hexToBytes(a), y = hexToBytes(b);
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
+  return diff === 0 && x.length > 0 && x.length === y.length;
+}
+// فراخوانی بیرونی با تایم‌اوت تمیز؛ خطا/تایم‌اوت null برمی‌گرداند، نه پرتاب.
+async function fetchWithTimeout(url, opts, timeoutMs) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, Object.assign({}, opts || {},
+      ctrl ? { signal: ctrl.signal } : {}));
+  } catch (e) {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const SEC_HEADERS = {
   "Content-Security-Policy":
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
-    "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; " +
-    "connect-src 'self' https://rtc.live.cloudflare.com; worker-src 'self'; " +
+    "font-src 'self'; img-src 'self' data: blob: https://t.me https://*.telesco.pe; media-src 'self' blob: mediastream:; " +
+    "connect-src 'self' wss: https://rtc.live.cloudflare.com; worker-src 'self' blob:; " +
     "manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
@@ -74,263 +573,495 @@ function json(obj, status = 200) {
 }
 
 async function ipHash(request) {
-  // فقط هدری که خود Cloudflare در لبه می‌گذارد قابل اعتماد است؛
-  // X-Forwarded-For را کلاینت می‌تواند جعل کند پس خوانده نمی‌شود.
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const ip =
+    request.headers.get("CF-Connecting-IP") ||
+    (request.headers.get("X-Forwarded-For") || "").split(",")[0].trim() ||
+    "unknown";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("khras:" + ip));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
 }
 
-function bytesToHex(bytes) {
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+function b64urlEncode(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-function hexToBytes(hex) {
-  const clean = String(hex || "");
-  const out = new Uint8Array(Math.floor(clean.length / 2));
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+function b64urlDecode(str) {
+  const b64 = String(str).replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (String(str).length % 4)) % 4);
+  const bin = atob(b64);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+function timingSafeEqual(a, b) {
+  const x = new TextEncoder().encode(String(a || ""));
+  const y = new TextEncoder().encode(String(b || ""));
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) diff |= (x[i % (x.length || 1)] || 0) ^ (y[i % (y.length || 1)] || 0);
+  return diff === 0 && x.length === y.length && x.length > 0;
+}
+async function hmacSign(secret, data) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return b64urlEncode(new Uint8Array(sig));
+}
+async function makeSessionCookie(env, user) {
+  const payload = b64urlEncode(new TextEncoder().encode(JSON.stringify({
+    uid: String(user.id), name: user.name || "", exp: Date.now() + SESSION_TTL_MS,
+    ver: user.ver || 1,
+  })));
+  const sig = await hmacSign(env.AUTH_SECRET, payload);
+  return SESSION_COOKIE + "=" + payload + "." + sig +
+    "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + Math.floor(SESSION_TTL_MS / 1000);
+}
+function parseCookies(request) {
+  const out = {};
+  for (const part of (request.headers.get("Cookie") || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
   return out;
 }
-// مقایسه‌ی زمان‌ثابت هش‌ها: طول و همه‌ی بایت‌ها همیشه بررسی می‌شوند.
-function timingSafeEqualHex(a, b) {
-  const x = hexToBytes(a), y = hexToBytes(b);
-  let diff = x.length ^ y.length;
-  const n = Math.max(x.length, y.length);
-  for (let i = 0; i < n; i++) diff |= (x[i] || 0) ^ (y[i] || 0);
-  return diff === 0 && x.length > 0;
+function authStub(env) {
+  return env.ROOMS.get(env.ROOMS.idFromName("__auth__"));
 }
-
-// نام نمایشی: نویسه‌های کنترلی و جهت‌دهنده‌های نامرئی (bidi) حذف می‌شوند تا
-// اسم نتواند رابط بقیه را جابه‌جا یا جعل کند.
-function cleanName(raw) {
-  const cleaned = String(raw || "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
-    .trim().slice(0, 24).trim();
-  return cleaned || "Guest";
+// فراخوان داخلی DO تایم‌اوت و deadline دارد: عملیات جهش‌دهنده‌ای که در صف
+// مانده و مهلتش گذشته، هنگام رسیدن به سر صف اجرا نمی‌شود؛ تایم‌اوت فقط
+// منتظر را آزاد نمی‌کند، خود جهش منقضی هم رد می‌شود.
+function doTimeoutMs(env) {
+  return Math.min(Math.max(Number(env && env.DO_TIMEOUT_MS) || 5000, 10), 30000);
 }
-function isPlainObject(v) {
-  return !!v && typeof v === "object" && !Array.isArray(v);
+async function doFetch(env, stub, url, init) {
+  const timeoutMs = doTimeoutMs(env);
+  let timer = null;
+  try {
+    return await Promise.race([
+      stub.fetch(url, init),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("do-timeout")), timeoutMs);
+      }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
 }
-// Origin اگر آمده باشد باید همان میزبان باشد (جلوگیری از CSWSH/CSRF مرورگری)؛
-// نبودنش یعنی مشتری غیرمرورگری است و به‌تنهایی رد نمی‌شود.
-function originOk(request, url) {
-  const origin = request.headers.get("Origin");
-  if (!origin) return true;
-  try { return new URL(origin).host === url.host; } catch (e) { return false; }
+async function authCall(env, path, body) {
+  let res;
+  try {
+    res = await doFetch(env, authStub(env), "https://internal" + path, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({}, body || {},
+        { _deadline: Date.now() + doTimeoutMs(env) })),
+    });
+  } catch (e) { return { ok: false, status: 503, data: {}, transient: true }; }
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  const ok = res.ok && data && data.ok !== false;
+  return { ok, status: res.status, data: data || {},
+    transient: !ok && (res.status >= 500 || res.status === 429) };
 }
-// بدنه‌ی JSON با سقف اندازه؛ خروجی { ok, body } یا { ok:false, status }.
-async function readJsonBody(request, maxBytes) {
-  const declared = Number(request.headers.get("Content-Length") || 0);
-  if (declared > maxBytes) return { ok: false, status: 413 };
-  let text;
-  try { text = await request.text(); } catch (e) { return { ok: false, status: 400 }; }
-  if (new TextEncoder().encode(text).length > maxBytes) return { ok: false, status: 413 };
-  let body;
-  try { body = JSON.parse(text); } catch (e) { return { ok: false, status: 400 }; }
-  if (!isPlainObject(body)) return { ok: false, status: 400 };
-  return { ok: true, body };
+// خروجی مفصل: خطای گذرای auth (۵۰۳/تایم‌اوت) از لغو قطعی جداست تا قطعی
+// کوتاه، کاربر سالم را «unauthorized» نکند.
+async function getSessionDetailed(request, env) {
+  if (!env.AUTH_SECRET) return { session: null, transient: false };
+  const raw = parseCookies(request)[SESSION_COOKIE] || "";
+  const dot = raw.lastIndexOf(".");
+  if (dot <= 0) return { session: null, transient: false };
+  const payload = raw.slice(0, dot), sig = raw.slice(dot + 1);
+  const expected = await hmacSign(env.AUTH_SECRET, payload);
+  if (!timingSafeEqual(sig, expected)) return { session: null, transient: false };
+  let data;
+  try { data = JSON.parse(new TextDecoder().decode(b64urlDecode(payload))); }
+  catch (e) { return { session: null, transient: false }; }
+  if (!data.uid || !data.exp || data.exp <= Date.now()) {
+    return { session: null, transient: false };
+  }
+  const r = await authCall(env, "/auth/user-get", { uid: String(data.uid) });
+  if (!r.ok) return { session: null, transient: !!r.transient };
+  const user = r.data && r.data.user;
+  if (!user || user.status !== "approved" || (user.ver || 1) !== (data.ver || 1)) {
+    return { session: null, transient: false };
+  }
+  return { transient: false, session: { uid: String(user.id),
+    name: user.name || data.name || "", username: user.username || "",
+    ver: user.ver || 1 } };
 }
-async function sha256Hex(text) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return bytesToHex(new Uint8Array(digest));
+async function getSession(request, env) {
+  return (await getSessionDetailed(request, env)).session;
 }
-// اثر انگشت کوتاه کلید عمومی برای مقایسه‌ی شفاهی بین مهمان و میزبان.
-async function pubKeyFingerprint(pubKey) {
-  if (!pubKey) return null;
-  const hex = await sha256Hex("khras-key:" + pubKey);
-  return hex.slice(0, 12).match(/.{1,4}/g).join("-");
+// Tokenless mode: if BOT_TOKEN is not set in the Worker, Telegram actions
+// are queued and only ONE is returned as the webhook response body, which
+// Telegram executes as a Bot API call. This avoids storing the bot token in
+// the Worker at all. هر اکشن اولویت صریح دارد (عدد کمتر = مهم‌تر) و مهم‌ترین
+// اکشن صف تحویل می‌شود، نه لزوماً اولین اکشن ساخته‌شده.
+async function tgApi(env, method, body, queue, priority) {
+  if (!env.BOT_TOKEN || env.BOT_TOKEN === "SET_IN_DASHBOARD") {
+    if (queue) queue.push({ priority: priority === undefined ? 5 : priority,
+      action: Object.assign({ method }, body || {}) });
+    return null;
+  }
+  const timeoutMs = Math.min(Math.max(Number(env.TG_TIMEOUT_MS) || 5000, 10), 30000);
+  const res = await fetchWithTimeout(
+    "https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    }, timeoutMs);
+  if (!res) return null;
+  return res.json().catch(() => null);
 }
-function randomTokenHex() {
-  return bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+function tgName(from) {
+  return cleanName(
+    [from && from.first_name, from && from.last_name].filter(Boolean).join(" "), 64);
 }
 
 export class CallRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
-    this._lock = Promise.resolve(); // صف سریال‌سازی ورود/تأیید/خروج/کنترل میزبان
-    this._unjoinedReserved = 0;    // جای رزروشده پیش از await هش IP
-    this._closedHandled = new Set();
-    this._leftBroadcast = new Set();
+    this.joining = new Set(); // رزرو هم‌زمان جای ورود؛ جلوی نفر نهم را می‌گیرد
+    this.joiningUids = new Map(); // uid -> تعداد ورود در حال انجام
+    this.ownerClaimUid = null;
+    this.pendingUsageUnits = 0; // مصرف ثبت‌نشده؛ پایدار و در چک سقف حساب می‌شود
+    this._pendingLoaded = null;
+    this._pendingFlushChunk = null;
+    this._lock = Promise.resolve(); // صف سریال‌سازی عملیات حساس اتاق
+    this._lockPending = 0;
+    this._lockDepth = 0;
+    this._deferredQueue = []; // flush مصرف و بستن SFU بیرون قفل اجرا می‌شوند
+    this._deferredPromises = new Set();
+    this._chatLock = Promise.resolve(); // سریال‌سازی append تاریخچه‌ی چت
+    this._usageFlushing = null;
+    this._preQueue = new Map(); // rate limit پیش از ورود به صف قفل
+    this._nextPeriodicAt = 0;
+    this._lastEpochRequestAt = 0;
+    this._membershipSig = null;
+    this._membershipVersion = 0;
+    this._lastRotationAt = 0;
+    this._lastRotationVersion = -1;
+    this._lastEpochRequestVersion = -1;
+    this._epochRequestTimes = [];
+    this._epochPendingSince = 0;
+    this._lastEpochRequestFrom = null;
+    this._closingCache = null;
+    this._closingInFlight = null;
   }
 
-  // عملیات حساس اتاق یکی‌یکی اجرا می‌شوند؛ await وسط کار، نفر دوم را
-  // وارد همان تصمیم (میزبان/ظرفیت/قفل) نمی‌کند.
-  withLock(fn) {
-    const run = this._lock.then(fn, fn);
-    this._lock = run.then(() => {}, () => {});
+  // عملیات حساس (ورود، کنترل میزبان، رمز، خروج، api-auth) یکی‌یکی اجرا
+  // می‌شوند تا چک و ثبتشان وسط await با هم قاطی نشود. چت/ping بیرون صف‌اند،
+  // ولی فقط با patch محدود روی تازه‌ترین attachment می‌نویسند.
+  // صف سقف و deadline دارد: جهش منقضی هنگام رسیدن به سر صف اجرا نمی‌شود.
+  withLock(fn, opts) {
+    const cap = (opts && opts.cap) || LOCK_QUEUE_CAP;
+    if (!(opts && opts.bypassCap) && this._lockPending >= cap) {
+      const err = new Error("queue-full");
+      err.code = "queue-full";
+      return Promise.reject(err);
+    }
+    const deadline = opts && opts.deadline;
+    this._lockPending += 1;
+    const run = this._lock.then(async () => {
+      if (deadline && Date.now() > deadline) {
+        const err = new Error("deadline-exceeded");
+        err.code = "deadline-exceeded";
+        throw err;
+      }
+      this._lockDepth += 1;
+      try { return await fn(); }
+      finally {
+        this._lockDepth -= 1;
+        if (this._lockDepth === 0) this._drainDeferred();
+      }
+    });
+    this._lock = run.then(
+      () => { this._lockPending -= 1; },
+      () => { this._lockPending -= 1; });
     return run;
   }
-
-  peers() {
-    const list = [];
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment();
-      if (att && att.id && att.name !== null && !att.pending &&
-          !this._closedHandled.has(att.id)) list.push({ ws, att });
-    }
-    return list;
-  }
-
-  pendingList() {
-    const list = [];
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment();
-      if (att && att.id && att.name !== null && att.pending &&
-          !this._closedHandled.has(att.id)) list.push({ ws, att });
-    }
-    list.sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
-    return list;
-  }
-
-  joinRequestOf(att) {
-    return { id: att.id, name: att.name, e2eePub: att.e2eePub || null,
-             e2eeFp: att.e2eeFp || null,
-             e2eePlain: !!att.e2eePlain, e2eeCapable: !!att.e2eeCapable,
-             joinedAt: att.joinedAt || 0 };
-  }
-
-  async notifyHostQueue() {
-    const hostId = await this.ctx.storage.get("hostId");
-    const host = this.peers().find((p) => p.att.id === hostId) ||
-                 this.peers().find((p) => p.att.host);
-    if (!host) return;
-    this.send(host.ws, { type: "join-queue",
-      queue: this.pendingList().map((p) => this.joinRequestOf(p.att)) });
-  }
-
-  async sendWelcome(ws, att, settings, resumeToken) {
-    const others = this.peers().filter((p) => p.att.id !== att.id);
-    const history = (await this.ctx.storage.get("chat")) || [];
-    this.send(ws, {
-      type: "welcome", id: att.id, token: att.token, host: !!att.host, history,
-      resumeToken: resumeToken || null,
-      joinedAt: att.joinedAt,
-      hostId: att.host ? att.id : (await this.ctx.storage.get("hostId")) || null,
-      locked: settings.locked, settings,
-      usage: att.host ? await this.usageInfo() : null,
-      peers: others.map((p) => this.publicPeer(p.att)),
+  _startDeferred(fn) {
+    const p = Promise.resolve().then(fn).catch((e) => {
+      console.error("deferred task failed:", String(e));
     });
-    this.broadcast({ type: "peer-joined", peer: this.publicPeer(att) }, att.id);
+    this._deferredPromises.add(p);
+    p.then(() => this._deferredPromises.delete(p));
+    return p;
   }
-
-  send(ws, obj) {
-    try { ws.send(JSON.stringify(obj)); } catch (e) { /* سوکت بسته شده */ }
+  _drainDeferred() {
+    const queued = this._deferredQueue.splice(0);
+    for (const fn of queued) this._startDeferred(fn);
   }
-
-  publicPeer(att) {
-    return {
-      id: att.id,
-      name: att.name,
-      sessionId: att.sessionId || null,
-      tracks: att.tracks || [],
-      host: !!att.host,
-      handUp: !!att.handUp,
-      joinedAt: att.joinedAt || 0,
-      e2eePub: att.e2eePub || null,
-      e2eeSig: att.e2eeSig || null,
-      e2eeFp: att.e2eeFp || null,
-      e2eePlain: !!att.e2eePlain,
-      e2eeCapable: !!att.e2eeCapable,
-      state: att.state || {},
-    };
+  // کار شبکه‌ای (flush مصرف، بستن track) داخل قفل اتاق نمی‌ماند؛ ولی
+  // بلافاصله بعد از آزادشدن قفل شروع می‌شود و گم نمی‌شود.
+  defer(fn) {
+    if (this._lockDepth > 0) { this._deferredQueue.push(fn); return null; }
+    return this._startDeferred(fn);
   }
-
-  broadcast(obj, exceptId) {
-    for (const p of this.peers()) {
-      if (p.att.id !== exceptId) this.send(p.ws, obj);
+  async flushDeferred() {
+    while (this._deferredQueue.length || this._deferredPromises.size) {
+      if (this._lockDepth === 0) this._drainDeferred();
+      await Promise.allSettled([...this._deferredPromises]);
     }
   }
-
-  // پیکربندی سقف تلاش؛ پیش‌فرض‌ها ثابت‌اند و فقط دیپلوی‌کننده با env می‌تواند
-  // در بازه‌ی امن تغییرشان دهد (برای تست پنجره‌ی کوتاه).
-  pwLimits() {
-    const num = (v, dflt, lo, hi) => {
-      const n = Math.floor(Number(v));
-      return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : dflt;
-    };
-    const env = this.env || {};
-    return {
-      windowMs: num(env.PW_WINDOW_MS, PW_WINDOW_MS, 1000, 60 * 60 * 1000),
-      perSource: num(env.PW_MAX_PER_SOURCE, PW_MAX_PER_SOURCE, 3, 50),
-      perRoom: num(env.PW_MAX_PER_ROOM, PW_MAX_PER_ROOM, 5, 200),
-    };
-  }
-
-  // تلاش‌های اشتباه: { room: [ts], bySource: { srcHash: [ts] } }
-  // قالب قدیمی (آرایه‌ی ساده) به‌عنوان سابقه‌ی کل اتاق خوانده می‌شود.
-  async pwAttemptsLoad(now, windowMs) {
-    const raw = await this.ctx.storage.get("pwAttempts");
-    const fresh = (list) => (Array.isArray(list) ? list : [])
-      .filter((t) => typeof t === "number" && now - t < windowMs);
-    const rec = { room: [], bySource: {} };
-    if (Array.isArray(raw)) rec.room = fresh(raw);
-    else if (raw && typeof raw === "object") {
-      rec.room = fresh(raw.room);
-      const by = raw.bySource && typeof raw.bySource === "object" ? raw.bySource : {};
-      for (const [src, list] of Object.entries(by).slice(-64)) {
-        const kept = fresh(list);
-        if (kept.length) rec.bySource[src] = kept.slice(-50);
+  // سطل نرخ درون‌حافظه‌ای پیش از صف/auth: سیل پیام اصلاً وارد صف نمی‌شود.
+  preQueueRate(key, limit, windowMs) {
+    const now = Date.now();
+    let times = (this._preQueue.get(key) || []).filter((t) => now - t < windowMs);
+    if (times.length >= limit) { this._preQueue.set(key, times); return false; }
+    times.push(now);
+    this._preQueue.set(key, times);
+    if (this._preQueue.size > 512) {
+      for (const [k, v] of this._preQueue) {
+        if (!v.length || now - v[v.length - 1] >= windowMs) this._preQueue.delete(k);
+      }
+      while (this._preQueue.size > 512) {
+        this._preQueue.delete(this._preQueue.keys().next().value);
       }
     }
-    rec.room = rec.room.slice(-200);
-    return rec;
+    return true;
   }
-
-  // پیش از بررسی رمز صدا زده می‌شود؛ اگر سقف پر شده باشد رمز بررسی نمی‌شود.
-  async pwGate(src) {
-    const { windowMs, perSource, perRoom } = this.pwLimits();
+  forgetSocketRates(id) {
+    for (const k of [...this._preQueue.keys()]) {
+      if (k.startsWith("sock:" + id + ":")) this._preQueue.delete(k);
+    }
+  }
+  isAdminUid(uid) {
+    const adminId = String((this.env && this.env.ADMIN_TELEGRAM_ID) || "");
+    return !!adminId && String(uid || "") === adminId;
+  }
+  // تصمیم صریح کنترل: مالک ثابت یا مدیرِ حاضر و غیر چت‌تنها مرجع کنترل‌اند،
+  // حتی اگر پرچم host روی تب دیگری باشد؛ مهمان و چت‌تنها هرگز کنترل ندارند.
+  // پرچم host برای نمایش/توزیع کلید است، نه تنها منبع اختیار مالک/مدیر.
+  hostEligible(att) {
+    return !!att && !att.gone && !att.chatOnly &&
+      (!!att.isOwner || this.isAdminUid(att.uid));
+  }
+  canControl(att) {
+    return !!att && !att.gone && this.hostEligible(att) &&
+      (!!att.host || !!att.isOwner || this.isAdminUid(att.uid));
+  }
+  // نوشتن attachment فقط patch محدود روی تازه‌ترین نسخه است؛ نسخه‌ی کهنه‌ی
+  // چت/DM/state نمی‌تواند host/session/track/gone تازه را زنده کند.
+  patchAttachment(ws, patch, opts) {
+    const fresh = ws.deserializeAttachment();
+    if (!fresh || (fresh.gone && !(opts && opts.allowGone))) return null;
+    const delta = typeof patch === "function" ? patch(fresh) : patch;
+    if (!delta) return null;
+    const mine = Object.assign({}, fresh, delta,
+      { attVer: (fresh.attVer || 0) + 1 });
+    try { ws.serializeAttachment(mine); } catch (e) { return null; }
+    return mine;
+  }
+  freshPeer(ws) {
+    const att = ws.deserializeAttachment();
+    return att && att.name !== null && !att.gone ? att : null;
+  }
+  // علامت gone اتمیک (بدون await): فقط برنده‌ی این علامت peer-left می‌فرستد،
+  // پس close+evict هم‌زمان پیام تکراری نمی‌سازد.
+  markGone(ws) {
+    const fresh = ws.deserializeAttachment();
+    if (!fresh || fresh.name === null || fresh.gone) return null;
+    const mine = Object.assign({}, fresh,
+      { gone: true, host: false, attVer: (fresh.attVer || 0) + 1 });
+    try { ws.serializeAttachment(mine); } catch (e) { return null; }
+    return mine;
+  }
+  membershipSigServer() {
+    return this.peers().map((p) => [
+      p.att.id, p.att.uid || "",
+      p.att.pub ? p.att.pub.x + "." + p.att.pub.y : "nopub",
+      p.att.plain ? 1 : 0, p.att.host ? 1 : 0,
+    ].join("|")).sort().join(";");
+  }
+  noteMembership() {
+    const sig = this.membershipSigServer();
+    if (sig !== this._membershipSig) {
+      this._membershipSig = sig;
+      this._membershipVersion += 1;
+      // مهلت چرخش از اولین تغییرِ بی‌چرخش حساب می‌شود؛ churn بعدی آن را
+      // عقب نمی‌اندازد تا گیت جایگزین با مهلت کلاینت هم‌تراز بماند.
+      if (!this._epochPendingSince ||
+          this._lastRotationAt > this._epochPendingSince) {
+        this._epochPendingSince = Date.now();
+      }
+    }
+    return this._membershipVersion;
+  }
+  // توزیع‌کننده‌ی کلید دوره همان منطق کلاینت: عضو تماس توانمند پیش از
+  // چت‌تنها، بعد میزبان توانمند و قدیمی‌ترین عضو (pub اعتبارسنجی شده).
+  distributorOrderServer() {
+    const list = this.peers().filter((p) => p.att.pub && !p.att.plain);
+    list.sort((a, b) => {
+      const chatDiff = (a.att.chatOnly ? 1 : 0) - (b.att.chatOnly ? 1 : 0);
+      if (chatDiff) return chatDiff;
+      const hostDiff = (b.att.host ? 1 : 0) - (a.att.host ? 1 : 0);
+      if (hostDiff) return hostDiff;
+      const joinDiff = (a.att.joinedAt || 0) - (b.att.joinedAt || 0);
+      if (joinDiff) return joinDiff;
+      return String(a.att.id) < String(b.att.id) ? -1 : 1;
+    });
+    return list.map((p) => p.att.id);
+  }
+  distributorId() {
+    return this.distributorOrderServer()[0] || null;
+  }
+  async scheduleNextAlarm() {
     const now = Date.now();
-    const rec = await this.pwAttemptsLoad(now, windowMs);
-    const mine = (src && rec.bySource[src]) || [];
-    const blocked = mine.length >= perSource || rec.room.length >= perRoom;
-    let retryAfterMs = 0;
-    if (blocked) {
-      const oldest = Math.min(
-        mine.length >= perSource ? mine[0] : Infinity,
-        rec.room.length >= perRoom ? rec.room[0] : Infinity);
-      retryAfterMs = Math.max(0, oldest + windowMs - now);
+    const candidates = [];
+    let hasPeers = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (!att || att.gone) continue;
+      if (att.name === null && att.deadline) candidates.push(att.deadline + 500);
+      if (att.name !== null) hasPeers = true;
     }
-    return { blocked, retryAfterMs };
+    if (hasPeers) {
+      if (!this._nextPeriodicAt || this._nextPeriodicAt <= now) {
+        this._nextPeriodicAt = now + PERIODIC_MS;
+      }
+      candidates.push(this._nextPeriodicAt);
+    } else {
+      this._nextPeriodicAt = 0;
+      let emptySince = await this.ctx.storage.get("emptySince").catch(() => null);
+      if (!emptySince) {
+        // اتاق ذخیره‌شده‌ی بی‌عضو بدون emptySince هم باید alarm انقضا بگیرد؛
+        // نمونه‌های داخلی auth/usage/rate کلید اتاق ندارند و دست نمی‌خورند.
+        const roomKeys = await Promise.all([
+          this.ctx.storage.get("ownerUid").catch(() => null),
+          this.ctx.storage.get("settings").catch(() => null),
+          this.ctx.storage.get("chat").catch(() => null),
+          this.ctx.storage.get("bans").catch(() => null),
+        ]);
+        if (roomKeys.some((v) => v !== null && v !== undefined)) {
+          emptySince = now;
+          await this.ctx.storage.put("emptySince", emptySince).catch(() => {});
+        }
+      }
+      if (emptySince) candidates.push(emptySince + EMPTY_ROOM_TTL_MS);
+    }
+    const closingRetry = await this.ctx.storage.get("sfuClosingNextRetry")
+      .catch(() => null);
+    if (closingRetry) candidates.push(closingRetry);
+    const cleanupAt = await this.ctx.storage.get("nextInternalCleanup")
+      .catch(() => null);
+    if (cleanupAt) candidates.push(cleanupAt);
+    if (candidates.length) {
+      await this.ctx.storage.setAlarm(Math.max(now + 250, Math.min(...candidates)))
+        .catch(() => {});
+    }
   }
-
-  async pwRecordFailure(src) {
-    const { windowMs } = this.pwLimits();
+  // بازبینی لغو دسترسی: لغو قطعی (کاربر نیست/تأییدنشده) اخراج می‌کند؛ خطای
+  // گذرای auth فقط مهلت کوتاه می‌گیرد تا قطعی سرویس اخراج جمعی نسازد.
+  // force برای پیام‌های معنادار؛ بقیه cache کوتاه دارند.
+  async ensureAuthorized(ws, att, force) {
     const now = Date.now();
-    const rec = await this.pwAttemptsLoad(now, windowMs);
-    rec.room.push(now);
-    if (src) {
-      rec.bySource[src] = (rec.bySource[src] || []).concat(now).slice(-50);
-      const keys = Object.keys(rec.bySource);
-      for (const k of keys.slice(0, Math.max(0, keys.length - 64))) delete rec.bySource[k];
+    const fresh0 = this.freshPeer(ws);
+    if (!fresh0) return null;
+    if (!force && fresh0.lastAuthCheck && now - fresh0.lastAuthCheck < AUTH_CACHE_MS) {
+      return fresh0;
     }
-    await this.ctx.storage.put("pwAttempts", rec);
-    return rec;
+    const r = await authCall(this.env, "/auth/user-get",
+      { uid: String(fresh0.uid || "") });
+    if (!r.ok && r.transient) {
+      const failSince = fresh0.authFailSince || now;
+      const patched = this.patchAttachment(ws, { authFailSince: failSince });
+      const lastOk = fresh0.lastAuthOkAt || fresh0.joinedAt || 0;
+      if (patched && now - failSince <= AUTH_TRANSIENT_GRACE_MS &&
+          now - lastOk <= AUTH_TRANSIENT_GRACE_MS + AUTH_CACHE_MS) {
+        return Object.assign({}, patched, { _authTransient: true });
+      }
+      await this.evictPeer(ws, fresh0, "unauthorized", 4401);
+      return null;
+    }
+    const user = r.data && r.data.user;
+    if (!r.ok || !user || user.status !== "approved") {
+      await this.evictPeer(ws, fresh0, "unauthorized", 4401);
+      return null;
+    }
+    return this.patchAttachment(ws,
+      { lastAuthCheck: now, lastAuthOkAt: now, authFailSince: 0 });
+  }
+  // بیرون‌کردن یک سوکت: مصرف تسویه، session/trackهای SFU برای بستن ثبت،
+  // سوکت بسته و خروج فقط یک بار اعلام می‌شود. بستن SFU بیرون قفل است ولی
+  // ثبت پایدار آن پیش از بستن سوکت انجام می‌شود تا گم نشود.
+  async evictPeer(ws, att, type, code) {
+    const fresh = this.freshPeer(ws);
+    if (!fresh) return false;
+    const units = this.claimUsage(ws, Date.now());
+    const gone = this.markGone(ws);
+    if (!gone) return false;
+    await this.queueClosingForPeer(gone);
+    if (units > 0) await this.accrueUnits(units);
+    if (type) this.send(ws, { type });
+    try { ws.close(code || 4001, type || "evicted"); } catch (e) {}
+    this.forgetSocketRates(gone.id);
+    await this.afterPeerGone(gone);
+    this.scheduleSfuClose();
+    return true;
+  }
+  async afterPeerGone(att) {
+    const remaining = this.peers().filter((p) => p.att.id !== att.id);
+    this.broadcast({ type: "peer-left", id: att.id }, att.id);
+    this.noteMembership();
+    if (remaining.length === 0) {
+      await this.ctx.storage.delete("chat").catch(() => {});
+      await this.ctx.storage.put("emptySince", Date.now()).catch(() => {});
+      await this.ctx.storage.delete("hostId").catch(() => {});
+    } else if ((await this.ctx.storage.get("hostId").catch(() => null)) === att.id) {
+      remaining.sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
+      const next = remaining.find((p) => p.att.isOwner && this.hostEligible(p.att)) ||
+        remaining.find((p) => this.hostEligible(p.att)) || null;
+      if (next) {
+        const patched = this.patchAttachment(next.ws, (fresh) =>
+          this.hostEligible(fresh) ? { host: true } : null);
+        if (patched) {
+          await this.ctx.storage.put("hostId", next.att.id).catch(() => {});
+          this.broadcast({ type: "host-changed", hostId: next.att.id, name: patched.name });
+          this.noteMembership();
+        }
+      } else {
+        // مهمان/چت‌تنها جانشین نمی‌شود؛ اتاق تا برگشت مالک/مدیر بی‌میزبان است.
+        await this.ctx.storage.delete("hostId").catch(() => {});
+        this.broadcast({ type: "host-changed", hostId: null, name: "" });
+      }
+    }
+    await this.scheduleNextAlarm();
+  }
+  // نشان مصرف فقط برای مالک اتاق یا مدیر ساخته می‌شود؛ بقیه اصلاً نمی‌گیرند.
+  usageInfo(units) {
+    if (typeof units !== "number" || !Number.isFinite(units)) return null;
+    const u = Math.max(0, units);
+    return {
+      units: Math.round(u * 10) / 10,
+      capUnits: USAGE_CAP_UNITS,
+      estGb: Math.round(u * USAGE_MB_PER_UNIT / 100) / 10,
+      capGb: Math.round(USAGE_CAP_UNITS * USAGE_MB_PER_UNIT / 1000),
+      percent: Math.min(100, Math.round((u / USAGE_CAP_UNITS) * 1000) / 10),
+    };
   }
 
-  // ورود موفق، سابقه‌ی همان منبع را پاک می‌کند (اشتباه تایپی کاربر واقعی).
-  async pwClearSource(src) {
-    if (!src) return;
-    const { windowMs } = this.pwLimits();
-    const rec = await this.pwAttemptsLoad(Date.now(), windowMs);
-    if (rec.bySource[src]) {
-      delete rec.bySource[src];
-      await this.ctx.storage.put("pwAttempts", rec);
+  // --- رمز اختیاری اتاق ---
+  async pwAttemptsLoad(now) {
+    const rec = await this.ctx.storage.get("pwAttempts");
+    const fresh = (arr) => (Array.isArray(arr) ? arr : [])
+      .filter((t) => typeof t === "number" && now - t < PW_WINDOW_MS);
+    const bySource = {};
+    if (rec && isPlainObject(rec.bySource)) {
+      for (const k of Object.keys(rec.bySource).slice(-64)) {
+        const v = fresh(rec.bySource[k]);
+        if (v.length) bySource[k] = v;
+      }
     }
+    return { room: fresh(rec && rec.room), bySource };
   }
-
-  // رزرو تلاش پیش از PBKDF2: اول شمرده می‌شود، بعد سقف سنجیده می‌شود؛
-  // پس حدس‌های هم‌زمان نمی‌توانند از سقف رد شوند. تلاش مسدود شمرده نمی‌شود
-  // تا پنجره واقعاً تمام شود و قفل برای همیشه تمدید نشود.
+  // رزرو تلاش پیش از PBKDF2: اول شمرده و ذخیره می‌شود، بعد رمز بررسی؛
+  // تلاش مسدود شمرده نمی‌شود تا پنجره واقعاً تمام شود.
   async pwReserve(src) {
-    const { windowMs, perSource, perRoom } = this.pwLimits();
     const now = Date.now();
-    const rec = await this.pwAttemptsLoad(now, windowMs);
+    const rec = await this.pwAttemptsLoad(now);
     const mine = (src && rec.bySource[src]) || [];
-    if (mine.length >= perSource || rec.room.length >= perRoom) {
+    if (mine.length >= PW_MAX_PER_SOURCE || rec.room.length >= PW_MAX_PER_ROOM) {
       const oldest = Math.min(
-        mine.length >= perSource ? mine[0] : Infinity,
-        rec.room.length >= perRoom ? rec.room[0] : Infinity);
-      return { blocked: true, retryAfterMs: Math.max(0, oldest + windowMs - now), ts: 0 };
+        mine.length >= PW_MAX_PER_SOURCE ? mine[0] : Infinity,
+        rec.room.length >= PW_MAX_PER_ROOM ? rec.room[0] : Infinity);
+      return { blocked: true, retryAfterMs: Math.max(0, oldest + PW_WINDOW_MS - now), ts: 0 };
     }
     rec.room.push(now);
     if (src) {
@@ -341,17 +1072,14 @@ export class CallRoom {
     await this.ctx.storage.put("pwAttempts", rec);
     return { blocked: false, retryAfterMs: 0, ts: now };
   }
-
   // ورود موفق: رزرو همان تلاش پس داده و سابقه‌ی همان منبع پاک می‌شود.
   async pwRefund(src, ts) {
-    const { windowMs } = this.pwLimits();
-    const rec = await this.pwAttemptsLoad(Date.now(), windowMs);
+    const rec = await this.pwAttemptsLoad(Date.now());
     const idx = rec.room.indexOf(ts);
     if (idx >= 0) rec.room.splice(idx, 1);
     if (src) delete rec.bySource[src];
     await this.ctx.storage.put("pwAttempts", rec);
   }
-
   async pbkdf2Hash(password, saltHex, iterations) {
     const key = await crypto.subtle.importKey(
       "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -360,54 +1088,98 @@ export class CallRoom {
       key, 256);
     return bytesToHex(new Uint8Array(bits));
   }
-
-  // فقط برای خواندن رکوردهای قدیمی (SHA-256 سریع)؛ رکورد تازه همیشه PBKDF2 است.
-  async legacyHash(password, salt) {
-    const data = new TextEncoder().encode(salt + ":" + password);
-    const digest = await crypto.subtle.digest("SHA-256", data);
-    return bytesToHex(new Uint8Array(digest));
-  }
-
-  // خروجی { ok, hasPassword, error }؛ رمز ۱ تا ۳ حرفی رد می‌شود و چیزی عوض نمی‌شود.
+  // تعیین/تغییر/حذف رمز؛ فقط هش نمک‌دار ذخیره می‌شود، رمز خام نه ذخیره نه لاگ.
   async setRoomPassword(password) {
     const pw = typeof password === "string" ? password : "";
-    if (pw && pw.length < 4) return { ok: false, hasPassword: null, error: "password-too-short" };
-    // رمز تازه/حذف رمز: سابقه‌ی تلاش‌ها پاک می‌شود تا قفل قبلی نماند.
+    if (pw && pw.length < PW_MIN_LEN) {
+      return { ok: false, hasPassword: null, error: "password-too-short" };
+    }
+    if (pw.length > PW_MAX_LEN) {
+      // رمز بلند بریده نمی‌شود؛ صریح رد می‌شود تا رمز ذخیره‌شده همان رمز کاربر باشد.
+      return { ok: false, hasPassword: null, error: "password-too-long" };
+    }
     await this.ctx.storage.delete("pwAttempts");
     if (!pw) {
       await this.ctx.storage.delete("pwHash");
       return { ok: true, hasPassword: false, error: null };
     }
     const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const hash = await this.pbkdf2Hash(pw.slice(0, 64), salt, PW_PBKDF2_ITER);
-    // فقط هش PBKDF2 نمک‌دار نگه داشته می‌شود؛ رمز خام نه ذخیره می‌شود نه لاگ.
+    const hash = await this.pbkdf2Hash(pw, salt, PW_PBKDF2_ITER);
     await this.ctx.storage.put("pwHash",
       { v: 2, algo: "PBKDF2-SHA256", iter: PW_PBKDF2_ITER, salt, hash });
     return { ok: true, hasPassword: true, error: null };
   }
-
-  async checkRoomPassword(password, recOverride, expectPassword) {
-    const rec = recOverride !== undefined ? recOverride
-      : await this.ctx.storage.get("pwHash");
-    // تنظیمات می‌گوید رمز هست ولی هش نیست: بسته رد می‌شود، نه باز.
+  // expectPassword یعنی تنظیمات می‌گوید رمز هست؛ هش گم‌شده یعنی بسته رد شو.
+  async checkRoomPassword(password, expectPassword) {
+    const rec = await this.ctx.storage.get("pwHash");
     if (!rec) return !expectPassword;
-    if (!password) return false;
-    const pw = String(password).slice(0, 64);
-    if (rec.v === 2 && rec.algo === "PBKDF2-SHA256") {
-      const iter = Math.min(Math.max(Math.floor(Number(rec.iter)) || PW_PBKDF2_ITER, 1), PW_PBKDF2_ITER);
-      const hash = await this.pbkdf2Hash(pw, rec.salt, iter);
-      return timingSafeEqualHex(hash, rec.hash);
+    if (!password || typeof password !== "string" || password.length > PW_MAX_LEN) {
+      return false; // بلندتر از سقف هرگز با بریدن به رمز درست تبدیل نمی‌شود
     }
-    // رکورد قدیمی: بررسی با روش قبلی و در صورت درستی، مهاجرت فوری به PBKDF2.
-    const hash = await this.legacyHash(pw, rec.salt);
-    const ok = timingSafeEqualHex(hash, rec.hash);
-    if (ok) {
-      const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-      const strong = await this.pbkdf2Hash(pw, salt, PW_PBKDF2_ITER);
-      await this.ctx.storage.put("pwHash",
-        { v: 2, algo: "PBKDF2-SHA256", iter: PW_PBKDF2_ITER, salt, hash: strong });
+    if (rec.v !== 2 || rec.algo !== "PBKDF2-SHA256" ||
+        !/^[0-9a-f]{32}$/.test(String(rec.salt || "")) ||
+        !/^[0-9a-f]{64}$/.test(String(rec.hash || ""))) return false;
+    const iter = Math.min(Math.max(Math.floor(Number(rec.iter)) || PW_PBKDF2_ITER, 1),
+      PW_PBKDF2_ITER);
+    const hash = await this.pbkdf2Hash(password, rec.salt, iter);
+    return timingSafeEqualHex(hash, rec.hash);
+  }
+
+  peers() {
+    const list = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (att && att.id && att.name !== null && !att.gone) list.push({ ws, att });
     }
-    return ok;
+    return list;
+  }
+
+  send(ws, obj) {
+    try { ws.send(JSON.stringify(obj)); } catch (e) { /* سوکت بسته شده */ }
+  }
+  // trackهای منتشرشده‌ی فعال session جاری؛ pending اعلام عمومی نمی‌شود.
+  publishedTracks(att) {
+    const list = Array.isArray(att.published) ? att.published : [];
+    const active = list.filter((t) => t.state === "active" &&
+      t.sessionId === att.sessionId);
+    if (active.length || list.length) {
+      return active.map((t) => ({ trackName: t.trackName, kind: t.kind,
+        slot: t.slot, mid: t.mid || null, sessionId: t.sessionId }));
+    }
+    return (att.tracks || []).map((t) => ({ trackName: t.trackName,
+      kind: t.kind, slot: t.slot, mid: t.mid || null,
+      sessionId: att.sessionId || null }));
+  }
+  allPublished(att) {
+    if (Array.isArray(att.published) && att.published.length) return att.published;
+    return (att.tracks || []).map((t) => ({ trackName: t.trackName,
+      kind: t.kind, slot: t.slot, mid: t.mid || null,
+      sessionId: att.sessionId || null, state: "active" }));
+  }
+  subscriptionsOf(att) {
+    return Array.isArray(att.subscriptions) ? att.subscriptions : [];
+  }
+  publicPeer(att) {
+    return {
+      id: att.id,
+      name: att.name,
+      sessionId: att.sessionId || null,
+      tracks: this.publishedTracks(att),
+      host: !!att.host,
+      chatOnly: !!att.chatOnly,
+      uid: att.uid || null,
+      pub: att.pub || null,
+      plain: !!att.plain,
+      joinedAt: att.joinedAt || 0,
+      handUp: !!att.handUp,
+      state: att.state || {},
+    };
+  }
+
+  broadcast(obj, exceptId) {
+    for (const p of this.peers()) {
+      if (p.att.id !== exceptId) this.send(p.ws, obj);
+    }
   }
 
   async getSettings() {
@@ -425,359 +1197,968 @@ export class CallRoom {
     return clean;
   }
 
-  // اتاق خالی: همه‌ی وضعیت اتاق با هم پاک می‌شود تا تکه‌ای از اتاق قبلی
-  // (قفل/رمز/تأییدها/ممنوع‌ها) به اتاق بعدی نرسد.
-  async resetRoomState() {
-    for (const key of ["settings", "hostId", "locked", "chat", "pwHash",
-                       "pwAttempts", "approvedPubs", "approvedPlain", "resumeHashes", "banned", "rejectCooldown"]) {
-      await this.ctx.storage.delete(key);
-    }
-  }
-
-  // نزدیک‌ترین مهلت: ورود ناتمام، انتظار تأیید، یا انقضای اتاق خالی.
-  async earliestDeadline() {
-    const candidates = [];
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment();
-      if (att && att.deadline && (att.name === null || att.pending) &&
-          !this._closedHandled.has(att.id)) candidates.push(att.deadline);
-    }
-    if (this.peers().length === 0) {
-      const emptySince = await this.ctx.storage.get("emptySince");
-      if (emptySince) candidates.push(emptySince + EMPTY_ROOM_TTL_MS);
-    }
-    return candidates.length ? Math.min(...candidates) : null;
-  }
-
-  async scheduleAlarm() {
-    let next = await this.earliestDeadline();
-    // حاضرها حتی اگر ping نزنند، با alarm دوره‌ای مصرفشان ثبت می‌شود.
-    if (this.peers().length) {
-      const usageNext = Date.now() + USAGE_ALARM_MS;
-      next = next === null ? usageNext : Math.min(next, usageNext);
-    }
-    if (next !== null) {
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 250, next + 500));
-    }
-  }
-
-  // میزبان همیشه دقیقاً یکی از حاضران است؛ اگر هیچ‌کس میزبان نیست قدیمی‌ترین
-  // حاضر میزبان می‌شود و اگر چند نفر علامت میزبانی دارند فقط یکی می‌ماند.
-  async ensureHost() {
-    const list = this.peers();
-    if (!list.length) return null;
-    const storedId = await this.ctx.storage.get("hostId");
-    const flagged = list.filter((x) => x.att.host)
-      .sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
-    let host = list.find((x) => x.att.id === storedId && x.att.host) || flagged[0] || null;
-    if (!host) {
-      host = list.slice().sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0))[0];
-    }
-    let changed = storedId !== host.att.id || !host.att.host;
-    for (const x of list) {
-      const shouldHost = x.att.id === host.att.id;
-      if (!!x.att.host !== shouldHost) {
-        x.ws.serializeAttachment(Object.assign({}, x.att, { host: shouldHost }));
-        if (shouldHost) host = { ws: x.ws, att: Object.assign({}, x.att, { host: true }) };
-        changed = true;
-      }
-    }
-    if (changed) {
-      await this.ctx.storage.put("hostId", host.att.id);
-      this.broadcast({ type: "host-changed", hostId: host.att.id, name: host.att.name });
-      await this.notifyHostQueue();
-      await this.sendUsageToHost();
-    }
-    return host;
-  }
-
-  async bannedSets() {
-    const raw = await this.ctx.storage.get("banned");
-    return {
-      pubs: new Set(raw && Array.isArray(raw.pubs) ? raw.pubs : []),
-      srcs: new Set(raw && Array.isArray(raw.srcs) ? raw.srcs : []),
-    };
-  }
-
-  // توکن بازگشت: راز فقط به همان سوکت داده می‌شود؛ سرور هشش را بسته به
-  // کلید عمومی نگه می‌دارد. ادعای کلید تأییدشده بدون این توکن = صف تأیید.
-  // توکن بازگشت کوتاه‌عمر است و هر بار که توکن تازه صادر شود (تأیید یا
-  // بازگشت موفق) توکن قبلی باطل می‌شود؛ هش با زمان انقضا نگه داشته می‌شود.
-  async issueResumeToken(pub, plain) {
-    if (!pub) return null;
-    const pubKey = pub.x + "." + pub.y;
-    const pubs = (await this.ctx.storage.get("approvedPubs")) || [];
-    if (!pubs.includes(pubKey)) {
-      pubs.push(pubKey);
-      await this.ctx.storage.put("approvedPubs", pubs.slice(-32));
-    }
-    // وضعیت «بدون رمزنگاری» به همان تأیید بسته است؛ تغییرش تأیید تازه می‌خواهد.
-    const plainMap = (await this.ctx.storage.get("approvedPlain")) || {};
-    plainMap[pubKey] = !!plain;
-    await this.ctx.storage.put("approvedPlain", plainMap);
-    const token = randomTokenHex();
-    const hashes = (await this.ctx.storage.get("resumeHashes")) || {};
-    const now = Date.now();
-    hashes[pubKey] = { hash: await sha256Hex(token), exp: now + RESUME_TTL_MS };
-    const keys = Object.keys(hashes);
-    for (const k of keys.slice(0, Math.max(0, keys.length - 32))) delete hashes[k];
-    await this.ctx.storage.put("resumeHashes", hashes);
-    return token;
-  }
-
-  // منتظرها بدون میزبان خودکار میزبان نمی‌شوند؛ با پیام روشن بسته می‌شوند.
-  closePendingHostLeft(reason) {
-    for (const pend of this.pendingList()) {
-      this._closedHandled.add(pend.att.id);
-      this.send(pend.ws, { type: "host-left", reason: reason || "host-left" });
-      try { pend.ws.close(1013, "host left"); } catch (e) {}
-    }
-  }
-
-  async rejectCooldownActive(src, pubKey) {
-    const raw = (await this.ctx.storage.get("rejectCooldown")) || {};
-    const now = Date.now();
-    const until = Math.max(
-      (src && raw.srcs && raw.srcs[src]) || 0,
-      (pubKey && raw.pubs && raw.pubs[pubKey]) || 0);
-    return until > now ? until - now : 0;
-  }
-
-  async recordRejectCooldown(src, pubKey) {
-    const raw = (await this.ctx.storage.get("rejectCooldown")) || {};
-    const now = Date.now(), until = now + REJECT_COOLDOWN_MS;
-    raw.srcs = raw.srcs || {}; raw.pubs = raw.pubs || {};
-    for (const map of [raw.srcs, raw.pubs]) {
-      for (const k of Object.keys(map)) if (!(map[k] > now)) delete map[k];
-    }
-    if (src) raw.srcs[src] = until;
-    if (pubKey) raw.pubs[pubKey] = until;
-    for (const map of [raw.srcs, raw.pubs]) {
-      const keys = Object.keys(map);
-      for (const k of keys.slice(0, Math.max(0, keys.length - 64))) delete map[k];
-    }
-    await this.ctx.storage.put("rejectCooldown", raw);
-  }
-
-  // سقف مصرف وسط تماس: همه‌ی حاضرها و منتظرها با پیام روشن بسته می‌شوند.
-  async closeRoomUsageCap() {
-    if (this._usageCapClosing) return;
-    this._usageCapClosing = true;
-    try {
-      const all = this.peers().concat(this.pendingList());
-      for (const p of all) {
-        this._closedHandled.add(p.att.id);
-        this.send(p.ws, { type: "usage-cap" });
-        try { p.ws.close(1013, "usage cap"); } catch (e) {}
-      }
-      // بستن رسانه‌ی SFU همه‌ی حاضرها (بهترین تلاش) تا جریان پس از بستن اتاق باز نماند.
-      for (const p of all) {
-        if (p.att.pending) continue;
-        const closePromise = this.closeSfuTracks(p.att);
-        if (this.ctx.waitUntil) this.ctx.waitUntil(closePromise);
-        else await closePromise;
-      }
-      if (all.length) {
-        await this.resetRoomState();
-        await this.ctx.storage.put("emptySince", Date.now());
-        await this.scheduleAlarm();
-      }
-    } finally { this._usageCapClosing = false; }
-  }
-
-  // بستن trackهای SFU نفر اخراج‌شده (بهترین تلاش؛ PUT tracks/close با force
-  // بدون مذاکره‌ی SDP جریان را قطع می‌کند). شکستش اخراج را برنمی‌گرداند.
-  async closeSfuTracks(att) {
-    const mids = (att.tracks || []).map((t) => t && t.mid)
-      .filter((m) => typeof m === "string" && m);
-    if (!att.sessionId || !mids.length || !this.env.SFU_APP_ID || !this.env.SFU_APP_SECRET) return;
-    try {
-      await sfuCall(this.env, "/sessions/" + att.sessionId + "/tracks/close", "PUT", {
-        tracks: mids.map((mid) => ({ mid })), force: true,
-      });
-    } catch (e) { /* بهترین تلاش */ }
-  }
-
   usageStub() {
     return this.env.ROOMS.get(this.env.ROOMS.idFromName("__usage__"));
   }
-
-  async usageMinutes() {
-    try {
-      const res = await this.usageStub().fetch("https://internal/usage-get");
-      const data = await res.json();
-      return data.minutes || 0;
-    } catch (e) { return 0; }
+  trackWeight(slot, kind) {
+    if (slot === "audio" || kind === "audio") return 0.02;
+    if (slot === "video" || slot === "screen" || kind === "video") return 0.25;
+    return 0;
   }
-
-  // سقف مصرف برای تصمیم‌های امنیتی: خطای شمارنده بسته است تا دور زده نشود.
-  async usageCapExceeded() {
-    try {
-      const res = await this.usageStub().fetch("https://internal/usage-get");
-      if (!res || !res.ok) return true;
-      const data = await res.json();
-      return (Number(data.minutes) || 0) >= USAGE_CAP_MINUTES;
-    } catch (e) { return true; }
+  // مدل مصرف per-track اشتراک است: هر اشتراک ثبت‌شده‌ی سرور (pending یا
+  // active) وزن خودش را دارد؛ صرف منتشرشدن track بدون مشترک هزینه‌ی خروجی
+  // نمی‌سازد و state خوداظهاری کلاینت هم شمرده نمی‌شود.
+  usageWeight(att) {
+    if (!att || att.chatOnly) return 0;
+    let weight = 0;
+    for (const sub of this.subscriptionsOf(att)) {
+      weight += this.trackWeight(sub.slot, sub.kind);
+    }
+    return weight;
   }
-
-  // ثبت مصرف سمت سرور برای هر عضو حاضر (پیام، API، هشدار) تا کلاینتی که
-  // ping نمی‌زند از سقف فرار نکند. به‌روزرسانی مهر زمان پیش از await انجام
-  // می‌شود تا پیام‌های هم‌زمان یک بازه را دو بار نشمارند.
-  async accruePeer(ws, minMs) {
+  async loadPendingUsage() {
+    if (!this._pendingLoaded) {
+      this._pendingLoaded = (async () => {
+        const rec = await this.ctx.storage.get("pendingUsage").catch(() => null);
+        if (rec && typeof rec.units === "number" && rec.units > 0) {
+          this.pendingUsageUnits = rec.units;
+          if (rec.chunkId && rec.chunkAmount > 0) {
+            this._pendingFlushChunk = { id: rec.chunkId, amount: rec.chunkAmount };
+          }
+        }
+      })();
+    }
+    return this._pendingLoaded;
+  }
+  async persistPendingUsage() {
+    if (!(this.pendingUsageUnits > 0) && !this._pendingFlushChunk) {
+      await this.ctx.storage.delete("pendingUsage").catch(() => {});
+      return;
+    }
+    await this.ctx.storage.put("pendingUsage", {
+      units: this.pendingUsageUnits,
+      chunkId: this._pendingFlushChunk && this._pendingFlushChunk.id,
+      chunkAmount: this._pendingFlushChunk && this._pendingFlushChunk.amount,
+      month: this.monthKey(), updatedAt: Date.now(),
+    }).catch(() => {});
+  }
+  estimatedUnclaimedUnits(now) {
+    let units = 0;
+    for (const p of this.peers()) {
+      if (!p.att.lastAccrue) continue;
+      const elapsed = Math.min(CLAIM_CAP_MINUTES,
+        Math.max(0, (now - p.att.lastAccrue) / 60000));
+      units += elapsed * this.usageWeight(p.att);
+    }
+    if (this._closingCache) {
+      for (const e of this._closingCache) {
+        if (!(e.weight > 0)) continue;
+        const from = Math.max(e.since || now, e.lastClaimAt || 0);
+        const elapsed = Math.min(CLAIM_CAP_MINUTES,
+          Math.max(0, (now - from) / 60000));
+        units += elapsed * e.weight;
+      }
+    }
+    return units;
+  }
+  // خواندن مصرف: خطای گذرا از سقف پر جداست. برای ساخت رسانه‌ی تازه
+  // fail-closed است، ولی برای اخراج حاضران فقط سقف قطعی ملاک است.
+  async usageUnitsDetailed() {
+    await this.loadPendingUsage();
+    await this.loadClosing().catch(() => []);
+    try {
+      const res = await doFetch(this.env, this.usageStub(),
+        "https://internal/usage-get", {
+          headers: { "X-Khras-Deadline": String(Date.now() + doTimeoutMs(this.env)) },
+        });
+      if (!res.ok) return { units: null, transient: res.status >= 500 || res.status === 429 };
+      const data = await res.json();
+      if (typeof data.units !== "number") return { units: null, transient: true };
+      return { transient: false, units: data.units + this.pendingUsageUnits +
+        this.estimatedUnclaimedUnits(Date.now()) };
+    } catch (e) { return { units: null, transient: true }; }
+  }
+  async usageUnits() {
+    return (await this.usageUnitsDetailed()).units;
+  }
+  async usageCapReached() {
+    const units = await this.usageUnits();
+    return units === null || units >= USAGE_CAP_UNITS;
+  }
+  // ادعای اتمیک بازه‌ی مصرف: خواندن و جلو بردن lastAccrue هم‌زمان و بدون
+  // await است تا ping/alarm/close یک بازه را دوبار نشمارند. سقف ادعا
+  // ۱۵ دقیقه است: alarm هر ۳۰ ثانیه ادعا می‌کند و تأخیر طولانی‌تر از آن
+  // نباید مصرف واقعی را بی‌نهایت حدس بزند.
+  claimUsage(ws, now) {
     const fresh = ws.deserializeAttachment();
-    if (!fresh || !fresh.lastAccrue || fresh.name === null || fresh.pending ||
-        this._closedHandled.has(fresh.id)) return 0;
-    const now = Date.now();
-    const elapsed = now - fresh.lastAccrue;
-    if (elapsed <= 0 || (minMs && elapsed < minMs)) return 0;
-    const minutes = elapsed / 60000;
-    ws.serializeAttachment(Object.assign({}, fresh, { lastAccrue: now }));
-    await this.accrue(minutes);
-    return minutes;
-  }
-
-  // مقدار مصرف ماه برای نمایش به میزبان: دقیقه، برآورد گیگ و درصد سقف.
-  async usageInfo() {
-    const minutes = Math.max(0, await this.usageMinutes());
-    return {
-      minutes: Math.round(minutes),
-      capMinutes: USAGE_CAP_MINUTES,
-      estGb: Math.round(minutes * USAGE_MB_PER_MINUTE / 1000 * 10) / 10,
-      capGb: USAGE_CAP_GB,
-      percent: Math.min(100, Math.round(minutes / USAGE_CAP_MINUTES * 1000) / 10),
-    };
-  }
-
-  // مصرف فقط برای میزبان فرستاده می‌شود، نه بقیه‌ی اتاق.
-  async sendUsageToHost() {
-    const hostId = await this.ctx.storage.get("hostId");
-    const host = this.peers().find((p) => p.att.id === hostId) ||
-                 this.peers().find((p) => p.att.host);
-    if (host) this.send(host.ws, { type: "usage", usage: await this.usageInfo() });
-  }
-
-  async accrue(minutes) {
-    if (!(minutes > 0)) return;
+    if (!fresh || fresh.name === null || !fresh.lastAccrue) return 0;
+    const elapsedMin = Math.min(CLAIM_CAP_MINUTES,
+      Math.max(0, (now - fresh.lastAccrue) / 60000));
+    const weight = this.usageWeight(fresh);
     try {
-      await this.usageStub().fetch("https://internal/usage-add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minutes }),
-      });
-    } catch (e) { /* شمارش مصرف نباید تماس را خراب کند */ }
+      ws.serializeAttachment(Object.assign({}, fresh,
+        { lastAccrue: now, attVer: (fresh.attVer || 0) + 1 }));
+    } catch (e) {}
+    return elapsedMin * weight;
   }
-
+  async claimClosingUsage(now) {
+    const entries = await this.loadClosing().catch(() => []);
+    let units = 0;
+    for (const e of entries) {
+      if (!(e.weight > 0)) continue;
+      const from = Math.max(e.since || now, e.lastClaimAt || 0);
+      const elapsed = Math.min(CLAIM_CAP_MINUTES,
+        Math.max(0, (now - from) / 60000));
+      units += elapsed * e.weight;
+      e.lastClaimAt = now;
+    }
+    if (entries.length) {
+      await Promise.all(entries.map((e) => this.persistClosingEntry(e)));
+    }
+    return units;
+  }
+  async accrueUnits(units) {
+    await this.loadPendingUsage();
+    if (units > 0) this.pendingUsageUnits += units;
+    await this.persistPendingUsage();
+    if (!(this.pendingUsageUnits > 0)) return true;
+    const flush = this.scheduleUsageFlush();
+    // داخل قفل فقط pending پایدار می‌شود؛ شبکه بعد از آزادشدن قفل است.
+    if (this._lockDepth > 0) return true;
+    return flush;
+  }
+  scheduleUsageFlush() {
+    if (this._lockDepth > 0) {
+      this.defer(() => this.flushUsage());
+      return Promise.resolve(true);
+    }
+    return this.flushUsage();
+  }
+  async flushUsage() {
+    await this.loadPendingUsage();
+    if (!(this.pendingUsageUnits > 0)) return true;
+    if (this._usageFlushing) return this._usageFlushing;
+    // flush سریال و تکه‌ای است؛ هر تکه شناسه‌ی idempotency پایدار دارد تا
+    // retry بعد از تایم‌اوت، همان تکه را دوبار به مصرف جهانی اضافه نکند.
+    this._usageFlushing = (async () => {
+      while (this.pendingUsageUnits > 0) {
+        if (!this._pendingFlushChunk) {
+          this._pendingFlushChunk = {
+            id: crypto.randomUUID(),
+            amount: Math.min(this.pendingUsageUnits, 50),
+          };
+          await this.persistPendingUsage();
+        }
+        const chunk = this._pendingFlushChunk;
+        let sent = false;
+        for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+          try {
+            const res = await doFetch(this.env, this.usageStub(),
+              "https://internal/usage-add", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ units: chunk.amount, id: chunk.id,
+                  _deadline: Date.now() + doTimeoutMs(this.env) }),
+              });
+            if (!res.ok) throw new Error("usage-add " + res.status);
+            sent = true;
+          } catch (e) {
+            if (attempt === 2) {
+              console.error("usage accrue failed, kept pending:", String(e));
+            }
+          }
+        }
+        if (!sent) { await this.persistPendingUsage(); return false; }
+        this.pendingUsageUnits = Math.max(0, this.pendingUsageUnits - chunk.amount);
+        this._pendingFlushChunk = null;
+        await this.persistPendingUsage();
+      }
+      return true;
+    })();
+    let drained = false;
+    try { drained = await this._usageFlushing; } finally { this._usageFlushing = null; }
+    if (drained && this.pendingUsageUnits > 0) return this.flushUsage();
+    return drained;
+  }
   monthKey() {
     const d = new Date();
-    return "usage:" + d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0");
+    return "usage2:" + d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0");
+  }
+
+  // --- بستن session/trackهای SFU ---
+  // هر track تا تأیید بسته‌شدن در دفتر پایدار closing می‌ماند و اشتراکش
+  // در مصرف حساب می‌شود؛ alarm با backoff دوباره تلاش می‌کند.
+  closingKey(e) {
+    return [e.sessionId, e.direction, e.mid || "inspect",
+      e.trackName || "", e.publisherSessionId || ""].join("|");
+  }
+  async loadClosing() {
+    if (this._closingCache) return this._closingCache;
+    const all = await this.ctx.storage.list({ prefix: "sfuClosing:" });
+    this._closingCache = [...all.values()].filter((e) => e && e.sessionId);
+    return this._closingCache;
+  }
+  async persistClosingEntry(entry) {
+    await this.ctx.storage.put("sfuClosing:" + entry.key, entry).catch(() => {});
+  }
+  async updateClosingRetry() {
+    const entries = this._closingCache || [];
+    if (!entries.length) {
+      await this.ctx.storage.delete("sfuClosingNextRetry").catch(() => {});
+      return;
+    }
+    const next = Math.min(...entries.map((e) => e.nextRetry || Date.now()));
+    await this.ctx.storage.put("sfuClosingNextRetry", next).catch(() => {});
+  }
+  async queueClosingEntries(rawEntries) {
+    const entries = await this.loadClosing();
+    const now = Date.now();
+    let added = false;
+    for (const raw of rawEntries) {
+      if (!raw || !raw.sessionId) continue;
+      const entry = Object.assign({
+        direction: "session", mid: null, trackName: null, slot: null,
+        kind: null, ownerId: null, ownerUid: null, subscriberId: null,
+        publisherSessionId: null, publisherMid: null, weight: 0,
+        since: now, lastClaimAt: now, attempts: 0, nextRetry: now,
+        expiresAt: now + CLOSING_TRACK_TTL_MS, sourceClosed: false,
+      }, raw);
+      entry.key = this.closingKey(entry);
+      const existing = entries.find((e) => e.key === entry.key);
+      if (existing) {
+        existing.weight = Math.max(existing.weight || 0, entry.weight || 0);
+        existing.nextRetry = Math.min(existing.nextRetry || now, now);
+        await this.persistClosingEntry(existing);
+        continue;
+      }
+      if (entries.length >= MAX_CLOSING_TRACKS) {
+        // دفتر پر است: قدیمی‌ترین ورودی بی‌وزن/منقضی جا باز می‌کند؛
+        // ورودی وزن‌دار زنده بی‌صدا دور انداخته نمی‌شود.
+        const idx = entries.findIndex((e) => !(e.weight > 0) ||
+          (e.expiresAt && e.expiresAt <= now));
+        if (idx < 0) continue;
+        const [dropped] = entries.splice(idx, 1);
+        await this.ctx.storage.delete("sfuClosing:" + dropped.key).catch(() => {});
+      }
+      entries.push(entry);
+      await this.persistClosingEntry(entry);
+      added = true;
+    }
+    await this.updateClosingRetry();
+    if (added) await this.scheduleNextAlarm().catch(() => {});
+    return entries;
+  }
+  closingEntriesForAtt(att, onlySessionId) {
+    const entries = [];
+    const sessions = new Set();
+    for (const sid of (att.sessionIds || [])) if (sid) sessions.add(sid);
+    if (att.sessionId) sessions.add(att.sessionId);
+    for (const t of this.allPublished(att)) {
+      if (t.sessionId) sessions.add(t.sessionId);
+    }
+    for (const sub of this.subscriptionsOf(att)) {
+      if (sub.sessionId) sessions.add(sub.sessionId);
+    }
+    for (const sessionId of sessions) {
+      if (onlySessionId && sessionId !== onlySessionId) continue;
+      let hasTrack = false;
+      for (const t of this.allPublished(att)) {
+        if (t.sessionId !== sessionId) continue;
+        hasTrack = true;
+        entries.push({ sessionId, direction: "pub", mid: t.mid || null,
+          trackName: t.trackName, slot: t.slot, kind: t.kind,
+          ownerId: att.id, ownerUid: att.uid, weight: 0 });
+      }
+      for (const sub of this.subscriptionsOf(att)) {
+        if (sub.sessionId !== sessionId) continue;
+        hasTrack = true;
+        entries.push({ sessionId, direction: "sub", mid: sub.mid || null,
+          trackName: sub.trackName, slot: sub.slot, kind: sub.kind,
+          ownerId: sub.ownerId, ownerUid: sub.ownerUid,
+          subscriberId: att.id, publisherSessionId: sub.publisherSessionId,
+          publisherMid: sub.publisherMid || null,
+          weight: this.trackWeight(sub.slot, sub.kind) });
+      }
+      if (!hasTrack) {
+        entries.push({ sessionId, direction: "session", ownerId: att.id,
+          ownerUid: att.uid, weight: 0 });
+      }
+    }
+    return entries;
+  }
+  // اشتراک دیگران به session منتشرکننده‌ی رفته/جایگزین‌شده هم بسته می‌شود.
+  async queueClosingForPublisherSession(publisherSessionId, exceptId) {
+    if (!publisherSessionId) return;
+    const entries = [];
+    for (const p of this.peers()) {
+      if (p.att.id === exceptId) continue;
+      const mine = this.subscriptionsOf(p.att).filter(
+        (s) => s.publisherSessionId === publisherSessionId);
+      if (!mine.length) continue;
+      for (const sub of mine) {
+        entries.push({ sessionId: sub.sessionId, direction: "sub",
+          mid: sub.mid || null, trackName: sub.trackName, slot: sub.slot,
+          kind: sub.kind, ownerId: sub.ownerId, ownerUid: sub.ownerUid,
+          subscriberId: p.att.id, publisherSessionId,
+          publisherMid: sub.publisherMid || null,
+          weight: this.trackWeight(sub.slot, sub.kind) });
+      }
+      this.patchAttachment(p.ws, (fresh) => ({
+        subscriptions: this.subscriptionsOf(fresh).filter(
+          (s) => s.publisherSessionId !== publisherSessionId),
+        subCount: this.subscriptionsOf(fresh).filter(
+          (s) => s.publisherSessionId !== publisherSessionId).length,
+      }));
+    }
+    if (entries.length) await this.queueClosingEntries(entries);
+  }
+  async queueClosingForPeer(att) {
+    const entries = this.closingEntriesForAtt(att);
+    if (entries.length) await this.queueClosingEntries(entries);
+    const sessions = new Set(entries.map((e) => e.sessionId));
+    for (const sid of (att.sessionIds || [])) if (sid) sessions.add(sid);
+    if (att.sessionId) sessions.add(att.sessionId);
+    for (const sid of sessions) {
+      await this.queueClosingForPublisherSession(sid, att.id);
+    }
+  }
+  async queueClosingForSession(att, sessionId) {
+    const entries = this.closingEntriesForAtt(att, sessionId);
+    if (entries.length) await this.queueClosingEntries(entries);
+    await this.queueClosingForPublisherSession(sessionId, att.id);
+  }
+  scheduleSfuClose() {
+    this.defer(() => this.processClosingTracks());
+  }
+  async processClosingTracks() {
+    if (this._closingInFlight) return this._closingInFlight;
+    this._closingInFlight = (async () => {
+      const now = Date.now();
+      let entries = await this.loadClosing();
+      // ادعای مصرف closing پیش از حذف ورودی‌های تأییدشده انجام می‌شود.
+      const claimed = await this.claimClosingUsage(now);
+      if (claimed > 0) await this.accrueUnits(claimed);
+      entries = entries.filter((e) => !e.expiresAt || e.expiresAt > now ||
+        (e.nextRetry || 0) <= now);
+      const due = entries.filter((e) => (e.nextRetry || 0) <= now);
+      if (!due.length) { await this.updateClosingRetry(); return; }
+      const bySession = new Map();
+      for (const e of due) {
+        if (!bySession.has(e.sessionId)) bySession.set(e.sessionId, []);
+        bySession.get(e.sessionId).push(e);
+      }
+      const confirmed = new Set();
+      await Promise.all([...bySession.entries()].map(async ([sessionId, list]) => {
+        const mids = new Map(); // mid -> entries
+        const inspect = [];
+        for (const e of list) {
+          if (e.mid !== null && e.mid !== undefined && e.mid !== "") {
+            const mid = String(e.mid);
+            if (!mids.has(mid)) mids.set(mid, []);
+            mids.get(mid).push(e);
+          } else inspect.push(e);
+        }
+        if (inspect.length) {
+          const got = await sfuCall(this.env, "/sessions/" + sessionId, "GET",
+            undefined, 3000);
+          if (got.status === 410 ||
+              (got.data && got.data.errorCode === "session_error" &&
+               got.status === 410)) {
+            for (const e of inspect) confirmed.add(e.key);
+          } else if (got.status < 300 && got.data &&
+                     Array.isArray(got.data.tracks)) {
+            for (const e of inspect) {
+              const matches = got.data.tracks.filter((t) => {
+                if (!t || t.status === "inactive") return false;
+                if (e.direction === "session") return true;
+                if (e.direction === "pub") {
+                  return t.location === "local" && t.trackName === e.trackName;
+                }
+                return t.location === "remote" &&
+                  t.trackName === e.trackName &&
+                  (!e.publisherSessionId || t.sessionId === e.publisherSessionId);
+              });
+              if (!matches.length) confirmed.add(e.key);
+              for (const t of matches) {
+                const mid = String(t.mid);
+                if (!mids.has(mid)) mids.set(mid, []);
+                mids.get(mid).push(e);
+              }
+            }
+          }
+        }
+        if (!mids.size) return;
+        const r = await sfuCall(this.env,
+          "/sessions/" + sessionId + "/tracks/close", "PUT",
+          { tracks: [...mids.keys()].map((mid) => ({ mid })), force: true },
+          3000);
+        if (r.status === 410 ||
+            (r.data && r.data.errorCode === "session_error" && r.status === 410)) {
+          for (const list2 of mids.values()) {
+            for (const e of list2) confirmed.add(e.key);
+          }
+          return;
+        }
+        if (r.status >= 300 || !r.data || !Array.isArray(r.data.tracks)) return;
+        for (const [mid, list2] of mids) {
+          const resp = r.data.tracks.find((t) => t && String(t.mid) === mid);
+          if (resp && (!resp.errorCode || resp.errorCode === "close_track_error")) {
+            for (const e of list2) confirmed.add(e.key);
+          }
+        }
+      }));
+      const remaining = [];
+      const confirmedPubs = [];
+      for (const e of this._closingCache || []) {
+        if (confirmed.has(e.key)) {
+          if (e.direction === "pub") confirmedPubs.push(e);
+          await this.ctx.storage.delete("sfuClosing:" + e.key).catch(() => {});
+        } else if (e.expiresAt && e.expiresAt <= now && e.attempts >= 20) {
+          // پس از TTL و تلاش‌های بسیار، session مرده فرض می‌شود تا دفتر
+          // و مصرف closing ابدی نشود؛ تا آن وقت در مصرف مانده است.
+          await this.ctx.storage.delete("sfuClosing:" + e.key).catch(() => {});
+        } else {
+          if (due.includes(e)) {
+            e.attempts = (e.attempts || 0) + 1;
+            const backoff = Math.min(300000, 5000 * Math.pow(2, Math.min(e.attempts, 6)));
+            e.nextRetry = now + backoff;
+            await this.persistClosingEntry(e);
+          }
+          remaining.push(e);
+        }
+      }
+      this._closingCache = remaining;
+      // بسته‌شدن قطعی منبع، وزن اشتراک‌های closing همان منبع را صفر می‌کند
+      // (خروجی قطع شده) ولی بستن سمت گیرنده تا تأیید خودش در دفتر می‌ماند.
+      for (const pub of confirmedPubs) {
+        for (const e of remaining) {
+          if (e.direction === "sub" &&
+              e.publisherSessionId === pub.sessionId &&
+              e.trackName === pub.trackName && e.weight > 0) {
+            e.weight = 0;
+            e.sourceClosed = true;
+            await this.persistClosingEntry(e);
+          }
+        }
+        // اشتراک فعال حاضران به منبع بسته‌شده هم برداشته و برای بستن
+        // سمت گیرنده ثبت می‌شود، مگر انتشار تازه‌ی همان session/track باشد.
+        const replacement = this.peers().some((p) =>
+          this.allPublished(p.att).some((t) => t.state === "active" &&
+            t.sessionId === pub.sessionId && t.trackName === pub.trackName));
+        if (!replacement) {
+          await this.queueClosingForPublisherSession(pub.sessionId, null)
+            .catch(() => {});
+          for (const e of this._closingCache || []) {
+            if (e.direction === "sub" &&
+                e.publisherSessionId === pub.sessionId &&
+                e.trackName === pub.trackName && e.weight > 0) {
+              e.weight = 0;
+              e.sourceClosed = true;
+              await this.persistClosingEntry(e);
+            }
+          }
+        }
+      }
+      await this.updateClosingRetry();
+      await this.scheduleNextAlarm().catch(() => {});
+    })();
+    try { await this._closingInFlight; }
+    finally { this._closingInFlight = null; }
   }
 
   async fetch(request) {
     const url = new URL(request.url);
+    try {
+      if (url.pathname === "/api-auth" && request.method === "POST") {
+        // بدنه و rate limit پیش از صف: سیل api-auth وارد صف قفل نمی‌شود.
+        const parsed = await readJsonBody(request, MAX_API_BODY_BYTES);
+        if (!parsed.ok) return json({ ok: false, error: parsed.error }, parsed.status);
+        const key = "api-auth:" + String(parsed.body.id || "").slice(0, 64);
+        if (!this.preQueueRate(key, 60, 60000)) {
+          return json({ ok: false, error: "rate-limited" }, 429);
+        }
+        return await this.withLock(
+          () => this._fetchInner(request, url, parsed.body),
+          { deadline: Number(parsed.body._deadline) || 0 });
+      }
+      // نمونه‌های داخلی auth/usage/rate هم سریال‌اند تا nonce و شمارنده‌ها
+      // زیر هم‌زمانی اتمیک بمانند؛ بدنه پیش از صف خوانده می‌شود تا deadline
+      // عملیات جهش‌دهنده‌ی منقضی، پیش از اجرا رد شود.
+      if ((url.pathname.startsWith("/auth/") || url.pathname === "/usage-add" ||
+           url.pathname === "/rate") && request.method === "POST") {
+        const parsed = await readJsonBody(request, MAX_SMALL_BODY_BYTES);
+        if (!parsed.ok) return json({ ok: false, error: parsed.error }, parsed.status);
+        return await this.withLock(
+          () => this._fetchInner(request, url, parsed.body),
+          { cap: INTERNAL_QUEUE_CAP, deadline: Number(parsed.body._deadline) || 0 });
+      }
+      if (url.pathname === "/usage-get" ||
+          request.headers.get("Upgrade") === "websocket") {
+        const deadline = Number(request.headers.get("X-Khras-Deadline") || 0);
+        if (deadline && Date.now() > deadline) {
+          return json({ ok: false, error: "deadline-exceeded" }, 503);
+        }
+      }
+      return await this._fetchInner(request, url);
+    } catch (e) {
+      if (e && e.code === "queue-full") {
+        return json({ ok: false, error: "queue-full" }, 429);
+      }
+      if (e && e.code === "deadline-exceeded") {
+        return json({ ok: false, error: "deadline-exceeded" }, 503);
+      }
+      throw e;
+    }
+  }
+  async scheduleInternalCleanup(at) {
+    const current = await this.ctx.storage.get("nextInternalCleanup")
+      .catch(() => null);
+    if (!current || at < current) {
+      await this.ctx.storage.put("nextInternalCleanup", at).catch(() => {});
+    }
+    await this.scheduleNextAlarm().catch(() => {});
+  }
+
+  async _fetchInner(request, url, preParsedBody) {
+
+    // --- نمونه‌های داخلی احراز هویت (فقط Worker؛ از بیرون قابل مسیر‌یابی نیست) ---
+    if (url.pathname.startsWith("/auth/") && request.method === "POST") {
+      const body = preParsedBody || {};
+      const now = Date.now();
+      if (url.pathname === "/auth/nonce-create") {
+        const code = String(body.code || "");
+        if (!/^[A-Za-z0-9_-]{16,48}$/.test(code)) return json({ ok: false }, 400);
+        const oldNonces = await this.ctx.storage.list({ prefix: "nonce:" });
+        let active = 0;
+        for (const [k, v] of oldNonces) {
+          if (!v || !v.exp || v.exp <= now) await this.ctx.storage.delete(k);
+          else active += 1;
+        }
+        const existingNonce = await this.ctx.storage.get("nonce:" + code);
+        if (existingNonce && existingNonce.exp > now) {
+          // ساخت دوباره‌ی همان کد تصادفی idempotent است تا retry پس از
+          // پاسخ گم‌شده، nonce دوم نسازد.
+          return json({ ok: true, exists: true });
+        }
+        if (active >= MAX_NONCES) {
+          return json({ ok: false, error: "nonce-cap" }, 429);
+        }
+        await this.ctx.storage.put("nonce:" + code,
+          { code, uid: null, status: "pending", exp: now + LOGIN_NONCE_TTL_MS });
+        await this.scheduleInternalCleanup(now + LOGIN_NONCE_TTL_MS + 1000);
+        return json({ ok: true });
+      }
+      if (url.pathname === "/auth/nonce-get" || url.pathname === "/auth/nonce-delete") {
+        const code = String(body.code || "");
+        const nonce = await this.ctx.storage.get("nonce:" + code);
+        if (url.pathname === "/auth/nonce-delete") {
+          await this.ctx.storage.delete("nonce:" + code);
+          return json({ ok: true });
+        }
+        if (!nonce) return json({ ok: false, error: "unknown" }, 404);
+        if (nonce.exp <= now) {
+          await this.ctx.storage.delete("nonce:" + code);
+          return json({ ok: false, error: "expired" }, 410);
+        }
+        return json({ ok: true, nonce });
+      }
+      if (url.pathname === "/auth/nonce-bind") {
+        const code = String(body.code || "");
+        const uid = String(body.uid || "");
+        if (!/^\d+$/.test(uid)) return json({ ok: false, error: "bad-uid" }, 400);
+        const nonce = await this.ctx.storage.get("nonce:" + code);
+        if (!nonce || nonce.exp <= now) return json({ ok: false, error: "expired" }, 410);
+        // bind قفل است: uid اول هرگز با uid دیگری بازنویسی نمی‌شود و
+        // وضعیت تأییدشده با retry به pending برنمی‌گردد.
+        if (nonce.uid && String(nonce.uid) !== uid) {
+          return json({ ok: false, error: "already-bound" }, 409);
+        }
+        nonce.uid = uid;
+        if (nonce.status !== "approved") {
+          nonce.status = body.status === "approved" ? "approved" : "pending";
+        }
+        await this.ctx.storage.put("nonce:" + code, nonce);
+        return json({ ok: true, nonce });
+      }
+      if (url.pathname === "/auth/nonce-claim") {
+        // poll اتمیک و یک‌بارمصرف برای تأییدشده؛ ردشده وضعیت درست خودش را
+        // می‌گیرد و nonce تا انقضا می‌ماند تا تغییر تصمیم مدیر ممکن باشد.
+        const code = String(body.code || "");
+        const nonce = await this.ctx.storage.get("nonce:" + code);
+        if (!nonce) return json({ ok: false, error: "unknown" }, 404);
+        if (nonce.exp <= now) {
+          await this.ctx.storage.delete("nonce:" + code);
+          return json({ ok: false, error: "expired" }, 410);
+        }
+        if (!nonce.uid) return json({ ok: true, status: "pending" });
+        const user = await this.ctx.storage.get("user:" + String(nonce.uid));
+        if (user && user.status === "rejected") {
+          return json({ ok: true, status: "rejected" });
+        }
+        if (!user || user.status !== "approved") {
+          return json({ ok: true, status: "pending" });
+        }
+        await this.ctx.storage.delete("nonce:" + code);
+        return json({ ok: true, status: "approved", user });
+      }
+      if (url.pathname === "/auth/update-claim" ||
+          url.pathname === "/auth/update-complete" ||
+          url.pathname === "/auth/update-release" ||
+          url.pathname === "/auth/update-seen") {
+        // dedup آپدیت تلگرام با lease قابل بازیابی: آپدیت در حال پردازش
+        // «تمام‌شده» حساب نمی‌شود؛ اگر پردازش بمیرد، retry بعد از lease
+        // دوباره ادعا می‌کند و اگر تمام شده باشد duplicate قطعی است.
+        const updateId = Number(body.updateId);
+        if (!Number.isInteger(updateId)) return json({ ok: false }, 400);
+        const rec = (await this.ctx.storage.get("seenUpdates")) || {};
+        for (const k of Object.keys(rec)) {
+          const v = rec[k];
+          const ts = typeof v === "number" ? v : (v && v.ts) || 0;
+          if (now - ts > 24 * 60 * 60 * 1000) delete rec[k];
+        }
+        const key = String(updateId);
+        const cur = rec[key];
+        const curState = typeof cur === "number" ? "done" : cur && cur.state;
+        if (url.pathname === "/auth/update-complete") {
+          rec[key] = { state: "done", ts: now };
+          await this.ctx.storage.put("seenUpdates", rec);
+          return json({ ok: true });
+        }
+        if (url.pathname === "/auth/update-release") {
+          if (curState === "processing") delete rec[key];
+          await this.ctx.storage.put("seenUpdates", rec);
+          return json({ ok: true });
+        }
+        if (curState === "done") return json({ ok: true, duplicate: true });
+        if (curState === "processing" && cur.leaseUntil > now) {
+          return json({ ok: true, duplicate: false, inProgress: true });
+        }
+        rec[key] = { state: "processing", ts: now, leaseUntil: now + 30000 };
+        const keys = Object.keys(rec).sort((a, b) => {
+          const ta = typeof rec[a] === "number" ? rec[a] : rec[a].ts || 0;
+          const tb = typeof rec[b] === "number" ? rec[b] : rec[b].ts || 0;
+          return ta - tb;
+        });
+        for (const k of keys.slice(0, Math.max(0, keys.length - 500))) {
+          if (k !== key) delete rec[k];
+        }
+        await this.ctx.storage.put("seenUpdates", rec);
+        await this.scheduleInternalCleanup(now + 24 * 60 * 60 * 1000);
+        return json({ ok: true, duplicate: false });
+      }
+      if (url.pathname === "/auth/user-get") {
+        const user = await this.ctx.storage.get("user:" + String(body.uid || ""));
+        return json({ ok: true, user: user || null });
+      }
+      if (url.pathname === "/auth/user-upsert") {
+        const incoming = body.user || {};
+        const uid = String(incoming.id || "");
+        if (!/^\d+$/.test(uid)) return json({ ok: false }, 400);
+        const existing = await this.ctx.storage.get("user:" + uid);
+        const status = body.forceStatus || (existing && existing.status) || "pending";
+        if (!existing && status === "pending") {
+          const all = await this.ctx.storage.list({ prefix: "user:" });
+          let pending = 0;
+          for (const u of all.values()) if (u && u.status === "pending") pending += 1;
+          if (pending >= MAX_PENDING_USERS) {
+            return json({ ok: false, error: "pending-cap" }, 429);
+          }
+        }
+        const user = {
+          id: uid,
+          name: cleanName(incoming.name || (existing && existing.name) || "", 64),
+          username: cleanName(incoming.username || (existing && existing.username) || "", 64),
+          status,
+          ver: (existing && existing.ver) || 1,
+          updatedAt: now,
+        };
+        await this.ctx.storage.put("user:" + uid, user);
+        if (status === "pending") {
+          await this.scheduleInternalCleanup(now + 90 * 24 * 60 * 60 * 1000);
+        }
+        return json({ ok: true, user, isNew: !existing });
+      }
+      if (url.pathname === "/auth/user-set-status") {
+        const uid = String(body.uid || "");
+        if (!/^\d+$/.test(uid)) return json({ ok: false }, 400);
+        const existing = (await this.ctx.storage.get("user:" + uid)) ||
+          { id: uid, name: "", username: "", ver: 1, status: "pending" };
+        const next = ["approved", "pending", "rejected"].includes(body.status)
+          ? body.status : existing.status;
+        // رد دوباره idempotent است و ver را هر بار بالا نمی‌برد.
+        if (next === "rejected" && existing.status !== "rejected") {
+          existing.ver = (existing.ver || 1) + 1;
+        }
+        existing.status = next;
+        existing.updatedAt = now;
+        await this.ctx.storage.put("user:" + uid, existing);
+        return json({ ok: true, user: existing });
+      }
+      if (url.pathname === "/auth/users-list") {
+        const offset = Math.min(Math.max(Math.floor(Number(body.offset)) || 0, 0), 100000);
+        const limit = Math.min(Math.max(Math.floor(Number(body.limit)) || 30, 1), 100);
+        const all = await this.ctx.storage.list(
+          { prefix: "user:", limit: offset + limit + 1 });
+        const users = [...all.values()].sort((a, b) =>
+          String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+        const hasMore = users.length > offset + limit;
+        return json({ ok: true, users: users.slice(offset, offset + limit),
+          total: hasMore ? offset + limit + 1 : users.length,
+          totalExact: !hasMore, offset, limit, hasMore });
+      }
+      return json({ ok: false }, 404);
+    }
 
     // --- نمونه‌های داخلی: شمارش مصرف ماهانه و محدودیت نرخ ---
     if (url.pathname === "/usage-get") {
-      const minutes = (await this.ctx.storage.get(this.monthKey())) || 0;
-      return json({ minutes });
+      const units = (await this.ctx.storage.get(this.monthKey())) || 0;
+      return json({ units });
     }
     if (url.pathname === "/usage-add" && request.method === "POST") {
-      // شمارنده‌ی مصرف با قفل سریال می‌شود؛ خواندن-تغییر-نوشتن هم‌زمان
-      // افزایش‌ها را گم نمی‌کند.
-      return this.withLock(async () => {
-        const parsed = await readJsonBody(request, 4096);
-        if (!parsed.ok) return json({ ok: false }, parsed.status);
-        const body = parsed.body;
-        const add = Math.min(Math.max(Number(body.minutes) || 0, 0), 600);
-        const key = this.monthKey();
-        const minutes = ((await this.ctx.storage.get(key)) || 0) + add;
-        await this.ctx.storage.put(key, minutes);
-        return json({ ok: true, minutes });
-      });
+      const body = preParsedBody || {};
+      const add = Math.min(Math.max(Number(body.units) || 0, 0), 50);
+      const id = typeof body.id === "string" && /^[A-Za-z0-9-]{8,64}$/.test(body.id)
+        ? body.id : null;
+      const now = Date.now();
+      let dedup = null;
+      if (id) {
+        dedup = (await this.ctx.storage.get("usageAddIds")) || {};
+        for (const k of Object.keys(dedup)) {
+          if (now - dedup[k] > 7 * 24 * 60 * 60 * 1000) delete dedup[k];
+        }
+        if (dedup[id]) {
+          const units = (await this.ctx.storage.get(this.monthKey())) || 0;
+          return json({ ok: true, units, duplicate: true });
+        }
+      }
+      const key = this.monthKey();
+      const units = ((await this.ctx.storage.get(key)) || 0) + add;
+      await this.ctx.storage.put(key, units);
+      if (id) {
+        dedup[id] = now;
+        const keys = Object.keys(dedup).sort((a, b) => dedup[a] - dedup[b]);
+        for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete dedup[k];
+        await this.ctx.storage.put("usageAddIds", dedup);
+        await this.scheduleInternalCleanup(now + 7 * 24 * 60 * 60 * 1000);
+      }
+      return json({ ok: true, units });
     }
     if (url.pathname === "/rate" && request.method === "POST") {
-      // رزرو پیش از بررسی و همه‌چیز زیر قفل: شمارش هم‌زمان از سقف رد نمی‌شود.
-      return this.withLock(async () => {
-        const parsed = await readJsonBody(request, 4096);
-        if (!parsed.ok) return json({ ok: false }, parsed.status);
-        const body = parsed.body;
-        const key = "rate:" + String(body.key || "").slice(0, 80);
-        const limit = Math.min(Math.max(Number(body.limit) || 60, 1), 10000);
-        const windowMs = Math.min(Math.max(Number(body.windowMs) || 60000, 1000), 3600000);
-        const now = Date.now();
-        let rec = await this.ctx.storage.get(key);
-        if (!rec || now >= rec.reset) rec = { count: 0, reset: now + windowMs };
-        rec.count += 1;
-        await this.ctx.storage.put(key, rec);
-        // پاک‌سازی کلیدهای منقضی با alarm همان DO (بدون انباشت بی‌پایان).
-        try {
-          const existing = this.ctx.storage.getAlarm ? await this.ctx.storage.getAlarm() : null;
-          if (!existing || rec.reset < existing) await this.ctx.storage.setAlarm(rec.reset);
-        } catch (e) {}
-        return json({ ok: rec.count <= limit, count: rec.count });
-      });
+      const body = preParsedBody || {};
+      const rawKey = String(body.key || "");
+      // فقط کلیدهای ساخته‌شده‌ی خود سرور؛ کلید دلخواه رکورد storage نمی‌سازد.
+      if (!/^(authstart|pollcode|pollip|me|meip|joinuid|joinuidroom|joinip|joinroom|apiuid|apiip|tgstart|khras|khraschat):[A-Za-z0-9_:\-]{1,80}$/.test(rawKey)) {
+        return json({ ok: false, error: "bad-rate-key" }, 400);
+      }
+      const key = "rate:" + rawKey;
+      const limit = Math.min(Math.max(Number(body.limit) || 60, 1), 10000);
+      const windowMs = Math.min(Math.max(Number(body.windowMs) || 60000, 1000), 3600000);
+      const now = Date.now();
+      let rec = await this.ctx.storage.get(key);
+      if (!rec || now >= rec.reset) {
+        // رکورد تازه فقط زیر سقف کلی ساخته می‌شود؛ منقضی‌ها اول پاک می‌شوند.
+        const all = await this.ctx.storage.list({ prefix: "rate:" });
+        let active = 0;
+        for (const [k, v] of all) {
+          if (k === "rate:lastCleanup") continue;
+          if (!v || !v.reset || v.reset <= now) {
+            await this.ctx.storage.delete(k);
+          } else active += 1;
+        }
+        if (!rec && active >= MAX_RATE_RECORDS) {
+          return json({ ok: false, error: "rate-storage-cap" }, 429);
+        }
+        rec = { count: 0, reset: now + windowMs };
+        await this.scheduleInternalCleanup(rec.reset + 1000);
+      }
+      rec.count += 1;
+      await this.ctx.storage.put(key, rec);
+      return json({ ok: rec.count <= limit, count: rec.count });
     }
 
     // --- احراز هویت و مجوز API (فقط Worker صدا می‌زند) ---
     if (url.pathname === "/api-auth" && request.method === "POST") {
-      const parsed = await readJsonBody(request, 131072);
-      if (!parsed.ok) return json({ ok: false }, parsed.status);
-      const body = parsed.body;
-      return this.withLock(async () => {
-      const entry = this.peers().find(
-        (p) => p.att.id === body.id && p.att.token && p.att.token === body.token &&
-               p.att.tokenExp && p.att.tokenExp > Date.now()
-      );
+      const body = preParsedBody || {};
+      const MEDIA_ACTIONS = ["ice", "session", "register-session", "publish",
+        "published-record", "publish-rollback", "subscribe", "subscribe-record",
+        "renegotiate", "session-rollback", "subscribe-rollback"];
+      if (!MEDIA_ACTIONS.includes(body.action)) {
+        return json({ ok: false, error: "bad-action" }, 400);
+      }
+      if (typeof body.id !== "string" || body.id.length > 64 ||
+          typeof body.token !== "string" || body.token.length > 64 ||
+          typeof body.action !== "string") {
+        return json({ ok: false, error: "bad-request" }, 400);
+      }
+      const now = Date.now();
+      const entry = this.peers().find((p) => p.att.id === body.id &&
+        ((p.att.token && p.att.token === body.token &&
+          p.att.tokenExp && p.att.tokenExp > now) ||
+         (p.att.prevToken && p.att.prevToken === body.token &&
+          p.att.prevTokenExp && p.att.prevTokenExp > now)));
       if (!entry) return json({ ok: false, error: "not-in-room" }, 403);
-      // هر فراخوانی API هم زمان مصرف همین عضو را ثبت می‌کند.
-      await this.accruePeer(entry.ws, USAGE_ACCRUE_INTERVAL_MS);
-      const att = entry.ws.deserializeAttachment() || entry.att;
+      let att = entry.att;
+      // چت‌تنها از همه‌ی اکشن‌های رسانه‌ای سرور رد می‌شود، بدون استثنا.
+      if (att.chatOnly) return json({ ok: false, error: "chat-only" }, 403);
       const save = (patch) => {
-        const base = entry.ws.deserializeAttachment() || att;
-        const mine = Object.assign({}, base, patch);
-        entry.ws.serializeAttachment(mine);
+        const mine = this.patchAttachment(entry.ws, patch);
+        if (mine) att = mine;
         return mine;
       };
+      // لغو دسترسی رسانه را هم می‌بندد؛ rollback پاک‌سازی از چک معاف است تا
+      // شمارنده‌ها گیر نکنند. قطعی گذرای auth حاضر را اخراج نمی‌کند ولی
+      // ساخت رسانه‌ی تازه در مهلت گذرا هم شروع نمی‌شود.
+      let authTransient = false;
+      if (!body.action.endsWith("-rollback") &&
+          body.action !== "subscribe-record" &&
+          body.action !== "published-record") {
+        const checked = await this.ensureAuthorized(entry.ws, att, true);
+        if (!checked) return json({ ok: false, error: "unauthorized" }, 403);
+        att = checked;
+        authTransient = !!checked._authTransient;
+      } else {
+        const fresh = this.freshPeer(entry.ws);
+        if (!fresh) return json({ ok: false, error: "not-in-room" }, 403);
+        att = fresh;
+      }
+      const usage = await this.usageUnitsDetailed();
+      const usageKnownCap = usage.units !== null && usage.units >= USAGE_CAP_UNITS;
+      if (["session", "publish", "subscribe"].includes(body.action)) {
+        if (authTransient) {
+          return json({ ok: false, error: "auth-unavailable" }, 503);
+        }
+        if (usage.units === null || usageKnownCap) {
+          return json({ ok: false, error: "usage-cap" }, 429);
+        }
+      }
 
       if (body.action === "ice") {
-        if ((att.iceCount || 0) >= 6) return json({ ok: false, error: "ice-cap" }, 429);
-        save({ iceCount: (att.iceCount || 0) + 1 });
-        return json({ ok: true });
+        // سقف مصرف ICE/TURN: سقف قطعی یعنی رد؛ مصرف نامعلوم یعنی فقط STUN
+        // و هیچ اعتبار TURN تازه‌ای صادر نمی‌شود.
+        if (usageKnownCap) return json({ ok: false, error: "usage-cap" }, 429);
+        const uidIce = this.peers()
+          .filter((p) => String(p.att.uid) === String(att.uid))
+          .reduce((sum, p) => sum + (p.att.iceCount || 0), 0);
+        if ((att.iceCount || 0) >= 6 || uidIce >= 12) {
+          return json({ ok: false, error: "ice-cap" }, 429);
+        }
+        if (!save({ iceCount: (att.iceCount || 0) + 1 })) {
+          return json({ ok: false, error: "not-in-room" }, 403);
+        }
+        return json({ ok: true, turnAllowed: usage.units !== null && !authTransient });
       }
       if (body.action === "session") {
-        if ((att.sessionCount || 0) >= 3) return json({ ok: false, error: "session-cap" }, 429);
-        save({ sessionCount: (att.sessionCount || 0) + 1 });
+        const reservations = (att.sessionReservations || [])
+          .filter((r) => r.exp > now);
+        const uidSessions = this.peers()
+          .filter((p) => String(p.att.uid) === String(att.uid))
+          .reduce((sum, p) => sum + (p.att.sessionCount || 0) +
+            (p.att.sessionReservations || []).filter((r) => r.exp > now).length, 0);
+        if ((att.sessionCount || 0) + reservations.length >= 3 || uidSessions >= 6) {
+          return json({ ok: false, error: "session-cap" }, 429);
+        }
+        const reservationId = crypto.randomUUID();
+        if (!save({ sessionReservations: reservations.concat(
+          [{ id: reservationId, exp: now + 60000 }]) })) {
+          return json({ ok: false, error: "not-in-room" }, 403);
+        }
+        return json({ ok: true, reservationId });
+      }
+      if (body.action === "session-rollback") {
+        const reservations = (att.sessionReservations || [])
+          .filter((r) => r.exp > now && r.id !== body.reservationId);
+        save({ sessionReservations: reservations,
+          sessionCount: body.reservationId ? (att.sessionCount || 0)
+            : Math.max(0, (att.sessionCount || 0) - 1) });
         return json({ ok: true });
       }
       if (body.action === "register-session") {
-        // session تازه‌ی SFU به همین نفر و همین اتاق قفل می‌شود.
-        save({ sessionId: String(body.sessionId).slice(0, 64), tracks: [],
-               subscribed: [], subCount: 0 });
+        if (typeof body.sessionId !== "string" ||
+            !/^[A-Za-z0-9-]{8,64}$/.test(body.sessionId)) {
+          return json({ ok: false, error: "bad-session" }, 400);
+        }
+        if (att.sessionId === body.sessionId) {
+          return json({ ok: true, duplicate: true });
+        }
+        if ((att.sessionIds || []).includes(body.sessionId)) {
+          return json({ ok: false, error: "session-reused" }, 409);
+        }
+        const reservations = (att.sessionReservations || [])
+          .filter((r) => r.exp > now);
+        const hasReservation = body.reservationId
+          ? reservations.some((r) => r.id === body.reservationId)
+          : reservations.length > 0;
+        if (!hasReservation && (att.sessionCount || 0) >= 3) {
+          return json({ ok: false, error: "session-cap" }, 429);
+        }
+        const oldSessionId = att.sessionId;
+        const oldAtt = att;
+        const mine = save({
+          sessionId: body.sessionId,
+          sessionIds: [...new Set([...(att.sessionIds || []),
+            ...(oldSessionId ? [oldSessionId] : []), body.sessionId])],
+          sessionCount: (att.sessionCount || 0) + 1,
+          sessionReservations: reservations.filter(
+            (r) => r.id !== body.reservationId),
+          published: (att.published || []).filter(
+            (t) => t.sessionId === body.sessionId),
+          subscriptions: this.subscriptionsOf(att).filter(
+            (s) => s.sessionId === body.sessionId),
+          subCount: this.subscriptionsOf(att).filter(
+            (s) => s.sessionId === body.sessionId).length,
+          tracks: [],
+        });
+        if (!mine) return json({ ok: false, error: "not-in-room" }, 403);
+        if (oldSessionId && oldSessionId !== body.sessionId) {
+          // جایگزینی session: همه‌ی sessionIdها نگه داشته و trackهای
+          // session قبلی (خودش و مشترک‌هایش) برای بستن ثبت می‌شوند.
+          await this.queueClosingForSession(oldAtt, oldSessionId);
+          this.scheduleSfuClose();
+        }
         return json({ ok: true });
       }
       if (body.action === "publish") {
-        if ((att.publishFailCount || 0) >= 20) {
-          return json({ ok: false, error: "publish-fail-cap" }, 429);
-        }
         if (!att.sessionId || body.sessionId !== att.sessionId) {
           return json({ ok: false, error: "not-your-session" }, 403);
         }
         const req = Array.isArray(body.tracks) ? body.tracks.slice(0, 4) : [];
         const tracks = [];
+        const seenSlots = new Set();
         for (const t of req) {
-          if (!t || !SLOTS[t.slot]) return json({ ok: false, error: "bad-slot" }, 400);
+          if (!t || !SLOTS[t.slot] || seenSlots.has(t.slot) ||
+              t.mid === undefined || t.mid === null || String(t.mid) === "") {
+            return json({ ok: false, error: "bad-slot" }, 400);
+          }
+          seenSlots.add(t.slot);
           // نام track را سرور می‌سازد؛ مرورگر نمی‌تواند نام دلخواه جا بزند.
-          tracks.push({ mid: String(t.mid).slice(0, 8), slot: t.slot, kind: SLOTS[t.slot],
-                        trackName: att.id + "-" + t.slot });
+          tracks.push({ mid: String(t.mid).slice(0, 8), slot: t.slot,
+            kind: SLOTS[t.slot], trackName: att.id + "-" + t.slot });
         }
         if (!tracks.length) return json({ ok: false, error: "bad-publish" }, 400);
-        const known = new Set((att.tracks || []).map((t) => t.slot));
-        const fresh = tracks.filter((t) => !known.has(t.slot)).length;
-        if ((att.tracks || []).length + fresh > 4) return json({ ok: false, error: "track-cap" }, 429);
-        // سقف انتشار تکراری: حداکثر ۲۰ فراخوانی publish در دقیقه برای هر نفر
-        // (جدا از سقف ۴ track هم‌زمان).
-        const publishTimes = this.rateOk(att, "publishTimes", 20, 60000);
-        if (!publishTimes) return json({ ok: false, error: "publish-cap" }, 429);
-        save({ publishTimes });
+        const published = [...(att.published || [])];
+        const publishCounts = Object.assign({}, att.publishCounts || {});
+        if (published.length + tracks.length > 24) {
+          return json({ ok: false, error: "track-cap" }, 429);
+        }
+        for (const t of tracks) {
+          const same = published.find((x) => x.sessionId === att.sessionId &&
+            x.slot === t.slot && String(x.mid) === String(t.mid));
+          if (same) continue; // retry همان انتشار دوباره شمرده نمی‌شود
+          if ((publishCounts[t.slot] || 0) >= MAX_PUBLISH_PER_SLOT) {
+            return json({ ok: false, error: "publish-slot-cap" }, 429);
+          }
+          publishCounts[t.slot] = (publishCounts[t.slot] || 0) + 1;
+          published.push({ sessionId: att.sessionId, mid: t.mid, slot: t.slot,
+            kind: t.kind, trackName: t.trackName, state: "pending",
+            createdAt: now });
+        }
+        const activeSlots = new Set(published
+          .filter((t) => t.state === "active" && t.sessionId === att.sessionId)
+          .map((t) => t.slot));
+        if (activeSlots.size > 3) return json({ ok: false, error: "track-cap" }, 429);
+        if (!save({ published, publishCounts })) {
+          return json({ ok: false, error: "not-in-room" }, 403);
+        }
         return json({ ok: true, tracks });
       }
       if (body.action === "published-record") {
@@ -786,192 +2167,362 @@ export class CallRoom {
         }
         const incoming = (Array.isArray(body.tracks) ? body.tracks : [])
           .filter((t) => t && SLOTS[t.slot] && t.trackName === att.id + "-" + t.slot)
-          .map((t) => ({ trackName: t.trackName, kind: SLOTS[t.slot], slot: t.slot,
-                         mid: typeof t.mid === "string" ? t.mid.slice(0, 8) : null }));
-        const merged = (att.tracks || []).filter(
-          (t) => !incoming.some((x) => x.slot === t.slot)).concat(incoming).slice(0, 4);
-        const mine = save({ tracks: merged });
+          .map((t) => ({ trackName: t.trackName, kind: SLOTS[t.slot],
+            slot: t.slot, mid: t.mid === undefined ? null : String(t.mid).slice(0, 8) }));
+        if (!incoming.length) return json({ ok: false, error: "bad-publish" }, 400);
+        const published = [...(att.published || [])];
+        const superseded = [];
+        for (const inc of incoming) {
+          for (const old of published) {
+            if (old.sessionId === att.sessionId && old.slot === inc.slot &&
+                old.state === "active" && String(old.mid) !== String(inc.mid)) {
+              superseded.push(old);
+            }
+          }
+          const idx = published.findIndex((x) => x.sessionId === att.sessionId &&
+            x.slot === inc.slot && String(x.mid) === String(inc.mid));
+          const rec = { sessionId: att.sessionId, mid: inc.mid, slot: inc.slot,
+            kind: inc.kind, trackName: inc.trackName, state: "active",
+            createdAt: now };
+          if (idx >= 0) published[idx] = rec; else published.push(rec);
+        }
+        const kept = published.filter((t) => !superseded.includes(t));
+        if (kept.length > 24) return json({ ok: false, error: "track-cap" }, 429);
+        const mine = save({ published: kept,
+          tracks: this.publishedTracks(Object.assign({}, att,
+            { published: kept })) });
+        if (!mine) return json({ ok: false, error: "not-in-room" }, 403);
+        if (superseded.length) {
+          await this.queueClosingEntries(superseded.map((t) => ({
+            sessionId: t.sessionId, direction: "pub", mid: t.mid,
+            trackName: t.trackName, slot: t.slot, kind: t.kind,
+            ownerId: att.id, ownerUid: att.uid, weight: 0 })));
+          this.scheduleSfuClose();
+        }
         this.broadcast({ type: "peer-published", peer: this.publicPeer(mine) }, att.id);
+        return json({ ok: true });
+      }
+      if (body.action === "publish-rollback") {
+        const req = Array.isArray(body.tracks) ? body.tracks : [];
+        const removed = [];
+        const published = (att.published || []).filter((t) => {
+          const hit = t.state === "pending" && req.some((x) =>
+            x && x.slot === t.slot && String(x.mid) === String(t.mid));
+          if (hit) removed.push(t);
+          return !hit;
+        });
+        save({ published });
+        if (removed.length) {
+          // پاسخ خطای SFU قطعی نیست که track ساخته نشده؛ تا inspect/بستن
+          // تأیید نشود در دفتر closing می‌ماند.
+          await this.queueClosingEntries(removed.map((t) => ({
+            sessionId: t.sessionId, direction: "pub", mid: t.mid,
+            trackName: t.trackName, slot: t.slot, kind: t.kind,
+            ownerId: att.id, ownerUid: att.uid, weight: 0 })));
+          this.scheduleSfuClose();
+        }
         return json({ ok: true });
       }
       if (body.action === "subscribe") {
         if (!att.sessionId || body.sessionId !== att.sessionId) {
           return json({ ok: false, error: "not-your-session" }, 403);
         }
-        const req = Array.isArray(body.tracks) ? body.tracks.slice(0, 16) : [];
-        if (!req.length) return json({ ok: false, error: "bad-subscribe" }, 400);
-        for (const t of req) {
-          if (!isPlainObject(t) || typeof t.sessionId !== "string" ||
-              typeof t.trackName !== "string" || !t.sessionId || !t.trackName) {
-            return json({ ok: false, error: "bad-subscribe" }, 400);
-          }
+        const rawReq = Array.isArray(body.tracks) ? body.tracks.slice(0, 16) : [];
+        const seenTracks = new Set();
+        const req = [];
+        for (const t of rawReq) {
+          const key = String(t && t.sessionId) + "|" + String(t && t.trackName);
+          if (seenTracks.has(key)) continue;
+          seenTracks.add(key);
+          req.push({ sessionId: String(t && t.sessionId || "").slice(0, 64),
+                     trackName: String(t && t.trackName || "").slice(0, 80) });
         }
+        if (!req.length) return json({ ok: false, error: "bad-subscribe" }, 400);
         // فقط session/track اعلام‌شده در همین اتاق؛ اتاق دیگر یا جعلی رد می‌شود.
+        const resolved = [];
         for (const t of req) {
           const owner = this.peers().find((p) => p.att.id !== att.id &&
-            p.att.sessionId && p.att.sessionId === t.sessionId &&
-            (p.att.tracks || []).some((x) => x.trackName === t.trackName));
+            !p.att.chatOnly && p.att.sessionId === t.sessionId &&
+            this.publishedTracks(p.att).some((x) => x.trackName === t.trackName));
           if (!owner) return json({ ok: false, error: "track-not-in-room" }, 403);
+          const pub = this.publishedTracks(owner.att)
+            .find((x) => x.trackName === t.trackName);
+          resolved.push({ sessionId: t.sessionId, trackName: t.trackName,
+            ownerId: owner.att.id, ownerUid: owner.att.uid,
+            slot: pub.slot, kind: pub.kind, publisherMid: pub.mid || null });
         }
-        // اشتراک تکراری همان track در همان session دوباره روی SFU ساخته نمی‌شود.
-        const subscribed = Array.isArray(att.subscribed) ? att.subscribed.slice() : [];
-        const seen = new Set(subscribed);
-        const fresh = [];
-        for (const t of req) {
-          const key = t.sessionId + "|" + t.trackName;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          fresh.push({ sessionId: t.sessionId, trackName: t.trackName });
+        const subscriptions = [...this.subscriptionsOf(att)];
+        let freshCount = 0;
+        for (const t of resolved) {
+          const same = subscriptions.find((s) => s.sessionId === att.sessionId &&
+            s.publisherSessionId === t.sessionId && s.trackName === t.trackName);
+          if (same) continue;
+          freshCount += 1;
+          subscriptions.push({ sessionId: att.sessionId, mid: null,
+            ownerId: t.ownerId, ownerUid: t.ownerUid,
+            publisherSessionId: t.sessionId, publisherMid: t.publisherMid,
+            trackName: t.trackName, slot: t.slot, kind: t.kind,
+            state: "pending", createdAt: now });
         }
-        // سقف واقعی: حداکثر ۷ نفر دیگر × ۳ track.
-        if (subscribed.length + fresh.length > 24) {
+        const uidSubs = this.peers()
+          .filter((p) => String(p.att.uid) === String(att.uid))
+          .reduce((sum, p) => sum + this.subscriptionsOf(p.att).length, 0);
+        if (subscriptions.length > 32 || uidSubs + freshCount > 64) {
           return json({ ok: false, error: "sub-cap" }, 429);
         }
-        save({ subscribed: subscribed.concat(
-                 fresh.map((t) => t.sessionId + "|" + t.trackName)),
-               subCount: (att.subCount || 0) + fresh.length });
-        return json({ ok: true, tracks: fresh, deduped: fresh.length < req.length });
+        if (!save({ subscriptions, subCount: subscriptions.length })) {
+          return json({ ok: false, error: "not-in-room" }, 403);
+        }
+        return json({ ok: true, tracks: resolved });
       }
-      // پس‌دادن شمارنده وقتی بالادست (SFU) شکست خورد؛ فقط Worker این را صدا می‌زند.
-      if (body.action === "ice-refund") {
-        save({ iceCount: Math.max(0, (att.iceCount || 0) - 1) });
-        return json({ ok: true });
-      }
-      if (body.action === "session-refund") {
-        save({ sessionCount: Math.max(0, (att.sessionCount || 0) - 1) });
-        return json({ ok: true });
-      }
-      if (body.action === "subscribe-refund") {
-        const n = Math.min(Math.max(Math.floor(Number(body.count)) || 0, 0), 16);
-        const drop = new Set(Array.isArray(body.trackKeys)
-          ? body.trackKeys.filter((k) => typeof k === "string").slice(0, 16) : []);
-        const subscribed = (Array.isArray(att.subscribed) ? att.subscribed : [])
-          .filter((k) => !drop.has(k));
-        save({ subscribed, subCount: Math.max(0, (att.subCount || 0) - Math.max(n, drop.size)) });
-        return json({ ok: true });
-      }
-      if (body.action === "publish-failed") {
-        save({ publishFailCount: (att.publishFailCount || 0) + 1 });
-        return json({ ok: true });
-      }
-      if (body.action === "renegotiate-failed") {
-        save({ renegotiateFailCount: (att.renegotiateFailCount || 0) + 1 });
+      if (body.action === "subscribe-record" ||
+          body.action === "subscribe-rollback") {
+        const succeeded = body.action === "subscribe-record"
+          ? (Array.isArray(body.tracks) ? body.tracks : []) : [];
+        const failed = body.action === "subscribe-rollback"
+          ? (Array.isArray(body.tracks) ? body.tracks : [])
+          : (Array.isArray(body.failed) ? body.failed : []);
+        const subscriptions = [...this.subscriptionsOf(att)];
+        for (const t of succeeded) {
+          const sub = subscriptions.find((s) =>
+            s.publisherSessionId === t.sessionId && s.trackName === t.trackName);
+          if (sub) {
+            sub.state = "active";
+            if (t.mid !== undefined && t.mid !== null) sub.mid = String(t.mid).slice(0, 8);
+            if (t.slot && SLOTS[t.slot]) sub.slot = t.slot;
+          }
+        }
+        const removed = [];
+        const kept = subscriptions.filter((s) => {
+          const hit = failed.some((t) => t &&
+            t.sessionId === s.publisherSessionId && t.trackName === s.trackName);
+          if (hit) removed.push(Object.assign({}, s,
+            { mid: (failed.find((t) => t.sessionId === s.publisherSessionId &&
+              t.trackName === s.trackName) || {}).mid || s.mid }));
+          return !hit;
+        });
+        // سازگاری rollback قدیمی با count: تازه‌ترین pendingها برداشته می‌شوند.
+        if (!failed.length && body.count) {
+          const n = Math.min(Math.max(Number(body.count) || 0, 0), 16);
+          for (let i = kept.length - 1; i >= 0 && removed.length < n; i--) {
+            if (kept[i].state === "pending") removed.push(kept.splice(i, 1)[0]);
+          }
+        }
+        save({ subscriptions: kept, subCount: kept.length });
+        if (removed.length) {
+          await this.queueClosingEntries(removed.map((s) => ({
+            sessionId: s.sessionId, direction: "sub", mid: s.mid || null,
+            trackName: s.trackName, slot: s.slot, kind: s.kind,
+            ownerId: s.ownerId, ownerUid: s.ownerUid, subscriberId: att.id,
+            publisherSessionId: s.publisherSessionId,
+            publisherMid: s.publisherMid || null,
+            weight: this.trackWeight(s.slot, s.kind) })));
+          this.scheduleSfuClose();
+        }
         return json({ ok: true });
       }
       if (body.action === "renegotiate") {
-        if ((att.renegotiateFailCount || 0) >= 20) {
-          return json({ ok: false, error: "renegotiate-fail-cap" }, 429);
-        }
         if (!att.sessionId || body.sessionId !== att.sessionId) {
           return json({ ok: false, error: "not-your-session" }, 403);
         }
         return json({ ok: true });
       }
       return json({ ok: false, error: "bad-action" }, 400);
-      });
     }
 
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("expected websocket", { status: 426, headers: withSec() });
     }
-    // سقف سوکت‌های هنوز واردنشده: جا پیش از await هش IP رزرو می‌شود تا
-    // اتصال‌های هم‌زمان از سقف رد نشوند.
-    let unjoined = 0;
+    // سقف سوکت‌های هنوز واردنشده: per-uid/per-IP تا یک نفر در را نبندد.
+    const newUid = request.headers.get("X-Khras-Uid") || "";
+    const newIp = (request.headers.get("X-Khras-IpHash") || "").slice(0, 32);
+    let unjoined = 0, unjoinedUid = 0, unjoinedIp = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment();
-      if (a && a.name === null && !this._closedHandled.has(a.id)) unjoined += 1;
+      if (a && a.name === null && !a.gone) {
+        unjoined += 1;
+        if (newUid && String(a.uid) === String(newUid)) unjoinedUid += 1;
+        if (newIp && a.ipHash === newIp) unjoinedIp += 1;
+      }
     }
-    if (unjoined + this._unjoinedReserved >= MAX_UNJOINED) {
+    if (unjoined >= MAX_UNJOINED || unjoinedUid >= MAX_UNJOINED_PER_UID ||
+        unjoinedIp >= MAX_UNJOINED_PER_IP) {
       return new Response("too many pending", { status: 429, headers: withSec() });
     }
-    this._unjoinedReserved += 1;
-    try {
-      const src = await ipHash(request);
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      const id = crypto.randomUUID(); // شناسه‌ی کامل، بدون بریدن
-      server.serializeAttachment({
-        // src فقط هش IP است (برای سقف تلاش رمز)؛ IP خام نگه داشته/لاگ نمی‌شود.
-        id, src,
-        name: null, token: null, tokenExp: 0, sessionId: null, tracks: [],
-        host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0,
-        iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
-        handTimes: [], stateTimes: [], pingTimes: [], hostTimes: [],
-        deadline: Date.now() + JOIN_TIMEOUT_MS,
-      });
-      this.ctx.acceptWebSocket(server);
-      await this.scheduleAlarm();
-      return new Response(null, { status: 101, webSocket: client });
-    } finally {
-      this._unjoinedReserved -= 1;
-    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const id = crypto.randomUUID(); // شناسه‌ی کامل، بدون بریدن
+    let tgName = "";
+    try { tgName = decodeURIComponent(request.headers.get("X-Khras-Name") || ""); } catch (e) {}
+    server.serializeAttachment({
+      id, name: null, token: null, tokenExp: 0, prevToken: null, prevTokenExp: 0,
+      sessionId: null, sessionIds: [], tracks: [], published: [],
+      subscriptions: [], publishCounts: {}, sessionReservations: [],
+      uid: request.headers.get("X-Khras-Uid") || null,
+      ipHash: (request.headers.get("X-Khras-IpHash") || "").slice(0, 32),
+      tgName: cleanName(tgName, 64),
+      host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0, lastPing: 0,
+      iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
+      stateTimes: [], handTimes: [], epochTimes: [], hostTimes: [], pingTimes: [],
+      requestTimes: [], rotationTimes: [], lastEpochSeq: 0, lastAuthCheck: 0,
+      lastAuthOkAt: 0, authFailSince: 0, usageFailSince: 0, gone: false, attVer: 0,
+      deadline: Date.now() + JOIN_TIMEOUT_MS,
+    });
+    this.ctx.acceptWebSocket(server);
+    await this.scheduleNextAlarm();
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   async alarm() {
-    return this.withLock(() => this.handleAlarm());
+    return this.withLock(() => this._alarmInner(), { bypassCap: true });
   }
-
-  async handleAlarm() {
+  async internalCleanup(now) {
+    const due = await this.ctx.storage.get("nextInternalCleanup").catch(() => null);
+    if (!due || due > now) return;
+    let next = Infinity;
+    const nonces = await this.ctx.storage.list({ prefix: "nonce:" }).catch(() => new Map());
+    for (const [k, v] of nonces) {
+      if (!v || !v.exp || v.exp <= now) await this.ctx.storage.delete(k).catch(() => {});
+      else next = Math.min(next, v.exp + 1000);
+    }
+    const rates = await this.ctx.storage.list({ prefix: "rate:" }).catch(() => new Map());
+    for (const [k, v] of rates) {
+      if (!v || !v.reset || v.reset <= now) await this.ctx.storage.delete(k).catch(() => {});
+      else next = Math.min(next, v.reset + 1000);
+    }
+    const seen = await this.ctx.storage.get("seenUpdates").catch(() => null);
+    if (seen && isPlainObject(seen)) {
+      for (const k of Object.keys(seen)) {
+        const v = seen[k];
+        const ts = typeof v === "number" ? v : (v && v.ts) || 0;
+        if (now - ts > 24 * 60 * 60 * 1000) delete seen[k];
+        else next = Math.min(next, ts + 24 * 60 * 60 * 1000);
+      }
+      if (Object.keys(seen).length) {
+        await this.ctx.storage.put("seenUpdates", seen).catch(() => {});
+      } else await this.ctx.storage.delete("seenUpdates").catch(() => {});
+    }
+    const dedup = await this.ctx.storage.get("usageAddIds").catch(() => null);
+    if (dedup && isPlainObject(dedup)) {
+      for (const k of Object.keys(dedup)) {
+        if (now - dedup[k] > 7 * 24 * 60 * 60 * 1000) delete dedup[k];
+        else next = Math.min(next, dedup[k] + 7 * 24 * 60 * 60 * 1000);
+      }
+      if (Object.keys(dedup).length) {
+        await this.ctx.storage.put("usageAddIds", dedup).catch(() => {});
+      } else await this.ctx.storage.delete("usageAddIds").catch(() => {});
+    }
+    const users = await this.ctx.storage.list({ prefix: "user:" }).catch(() => new Map());
+    for (const [k, u] of users) {
+      if (u && u.status !== "approved" && u.updatedAt &&
+          now - u.updatedAt > 90 * 24 * 60 * 60 * 1000) {
+        await this.ctx.storage.delete(k).catch(() => {});
+      } else if (u && u.status !== "approved" && u.updatedAt) {
+        next = Math.min(next, u.updatedAt + 90 * 24 * 60 * 60 * 1000);
+      }
+    }
+    if (next === Infinity) {
+      await this.ctx.storage.delete("nextInternalCleanup").catch(() => {});
+    } else {
+      await this.ctx.storage.put("nextInternalCleanup", next).catch(() => {});
+    }
+  }
+  async _alarmInner() {
     const now = Date.now();
-    // ثبت دوره‌ای مصرف همه‌ی حاضرها (حتی بدون ping) و بستن اتاق در سقف.
-    let accrued = 0;
+    this._nextPeriodicAt = 0;
+    await this.internalCleanup(now).catch(() => {});
+    // سوکت‌هایی که در مهلت وارد نشدند بسته و gone می‌شوند تا join دیررس
+    // بعد از close زنده نشود.
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment();
-      if (!att || att.name === null || att.pending || !att.lastAccrue ||
-          this._closedHandled.has(att.id)) continue;
-      const minutes = (now - att.lastAccrue) / 60000;
-      if (minutes > 0) {
-        ws.serializeAttachment(Object.assign({}, att, { lastAccrue: now }));
-        accrued += minutes;
-      }
-    }
-    if (accrued > 0) await this.accrue(accrued);
-    if (this.peers().length && (await this.usageMinutes()) >= USAGE_CAP_MINUTES) {
-      await this.closeRoomUsageCap();
-      return;
-    }
-    // کلیدهای منقضی محدودیت نرخ پاک می‌شوند و alarm بعدی روی نزدیک‌ترین reset می‌نشیند.
-    let nextRateReset = null;
-    try {
-      if (this.ctx.storage.list) {
-        const entries = await this.ctx.storage.list({ prefix: "rate:" });
-        for (const [key, rec] of entries) {
-          if (!rec || !(rec.reset > now)) await this.ctx.storage.delete(key);
-          else if (nextRateReset === null || rec.reset < nextRateReset) nextRateReset = rec.reset;
-        }
-      }
-    } catch (e) {}
-    // سوکت‌هایی که در مهلت وارد نشدند بسته می‌شوند.
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment();
-      if (att && att.name === null && att.deadline && att.deadline <= now &&
-          !this._closedHandled.has(att.id)) {
-        this._closedHandled.add(att.id);
+      if (att && att.name === null && !att.gone &&
+          att.deadline && att.deadline <= now) {
+        this.patchAttachment(ws, { gone: true });
+        this.forgetSocketRates(att.id);
         try { ws.close(1013, "join timeout"); } catch (e) {}
       }
     }
-    for (const pend of this.pendingList()) {
-      if (pend.att.deadline && pend.att.deadline <= now) {
-        this._closedHandled.add(pend.att.id);
-        this.send(pend.ws, { type: "approval-timeout" });
-        try { pend.ws.close(1013, "approval timeout"); } catch (e) {}
+    // بازبینی دوره‌ای لغو دسترسی و انباشت مصرف، بدون ping. چک uidها موازی
+    // است؛ خطای گذرا مهلت کوتاه می‌گیرد و اخراج جمعی نمی‌سازد.
+    const peers = this.peers();
+    if (peers.length) {
+      const byUid = new Map();
+      for (const p of peers) {
+        const uid = String(p.att.uid || "");
+        if (!byUid.has(uid)) byUid.set(uid, []);
+        byUid.get(uid).push(p);
       }
+      const checks = await Promise.all([...byUid.entries()].map(
+        async ([uid, sockets]) => ({
+          uid, sockets,
+          r: await authCall(this.env, "/auth/user-get", { uid }),
+        })));
+      for (const { sockets, r } of checks) {
+        const user = r.data && r.data.user;
+        if (r.ok && user && user.status === "approved") {
+          for (const p of sockets) {
+            this.patchAttachment(p.ws,
+              { lastAuthCheck: now, lastAuthOkAt: now, authFailSince: 0 });
+          }
+        } else if (!r.ok && r.transient) {
+          for (const p of sockets) {
+            const fresh = this.freshPeer(p.ws);
+            if (!fresh) continue;
+            const failSince = fresh.authFailSince || now;
+            this.patchAttachment(p.ws, { authFailSince: failSince });
+            const lastOk = fresh.lastAuthOkAt || fresh.joinedAt || 0;
+            if (now - failSince > AUTH_TRANSIENT_GRACE_MS ||
+                now - lastOk > AUTH_TRANSIENT_GRACE_MS + AUTH_CACHE_MS) {
+              await this.evictPeer(p.ws, fresh, "unauthorized", 4401);
+            }
+          }
+        } else {
+          for (const p of sockets) {
+            await this.evictPeer(p.ws, p.att, "unauthorized", 4401);
+          }
+        }
+      }
+      let total = 0;
+      for (const p of this.peers()) total += this.claimUsage(p.ws, now);
+      total += await this.claimClosingUsage(now).catch(() => 0);
+      if (total > 0) await this.accrueUnits(total); // flush بیرون قفل
+      const usage = await this.usageUnitsDetailed();
+      if (usage.units !== null && usage.units >= USAGE_CAP_UNITS) {
+        for (const p of this.peers()) {
+          if (!p.att.chatOnly) await this.evictPeer(p.ws, p.att, "usage-cap", 1013);
+        }
+      }
+      // مصرف نامعلوم گذرا حاضرها را بیرون نمی‌کند؛ فقط ساخت رسانه‌ی تازه
+      // در api-auth بسته می‌ماند تا سقف قطعی معلوم شود.
+    } else {
+      const claimed = await this.claimClosingUsage(now).catch(() => 0);
+      if (claimed > 0) await this.accrueUnits(claimed);
     }
-    if (this.peers().length === 0 && this.pendingList().length === 0) {
-      const emptySince = await this.ctx.storage.get("emptySince");
+    const closing = await this.loadClosing().catch(() => []);
+    if (closing.some((e) => (e.nextRetry || 0) <= now)) this.scheduleSfuClose();
+    if (this.peers().length === 0) {
+      const emptySince = await this.ctx.storage.get("emptySince").catch(() => null);
       if (emptySince && now - emptySince >= EMPTY_ROOM_TTL_MS) {
-        await this.resetRoomState(); // اتاق خالی منقضی شد: همه‌ی وضعیت پاک
-        await this.ctx.storage.delete("emptySince");
+        await this.loadPendingUsage().catch(() => {});
+        if (closing.length || this.pendingUsageUnits > 0) {
+          // انقضای اتاق خالی pending مصرف و دفتر closing را دور نمی‌اندازد؛
+          // اول بیرون قفل flush/بستن انجام و انقضا کمی عقب می‌افتد.
+          await this.ctx.storage.put("emptySince",
+            now - EMPTY_ROOM_TTL_MS + 60000).catch(() => {});
+          this.defer(async () => {
+            await this.flushUsage().catch(() => false);
+            await this.processClosingTracks().catch(() => {});
+            await this.scheduleNextAlarm().catch(() => {});
+          });
+        } else {
+          await this.ctx.storage.deleteAll();
+          this.ownerClaimUid = null;
+          this._closingCache = [];
+          return;
+        }
       }
     }
-    const roomNext = await this.earliestDeadline();
-    const usageNext = this.peers().length ? now + USAGE_ALARM_MS : null;
-    const baseline = roomNext === null ? usageNext
-      : (usageNext === null ? roomNext : Math.min(roomNext, usageNext));
-    await this.scheduleAlarm(); // نزدیک‌ترین مهلت بعدی
-    if (nextRateReset !== null && (baseline === null || nextRateReset < baseline + 500)) {
-      try { await this.ctx.storage.setAlarm(Math.max(Date.now() + 250, nextRateReset)); } catch (e) {}
-    }
+    await this.scheduleNextAlarm();
   }
 
   rateOk(att, field, limit, windowMs) {
@@ -981,611 +2532,773 @@ export class CallRoom {
     times.push(now);
     return times;
   }
+  // سقف کنترل‌های میزبان روی تازه‌ترین attachment اعمال می‌شود.
+  hostRate(ws, att) {
+    const fresh = this.freshPeer(ws);
+    if (!fresh || !this.canControl(fresh)) {
+      this.send(ws, { type: "forbidden" });
+      return null;
+    }
+    const times = this.rateOk(fresh, "hostTimes", 60, 60000);
+    if (!times) { this.send(ws, { type: "rate-limited" }); return null; }
+    return this.patchAttachment(ws, { hostTimes: times });
+  }
 
   async webSocketMessage(ws, raw) {
+    const att0 = ws.deserializeAttachment();
+    const socketId = (att0 && att0.id) || "unknown";
+    if (typeof raw !== "string" || raw.length > 16384) {
+      if (!this.preQueueRate("sock:" + socketId + ":bad", 20, 60000)) return;
+      return this._wsMessageInner(ws, raw);
+    }
+    let type = null;
+    try { type = JSON.parse(raw).type; } catch (e) { /* در inner رد می‌شود */ }
+    const KNOWN = ["join", "ping", "chat", "dm", "e2ee-epoch", "e2ee-request",
+      "e2ee-ack",
+      "reaction", "hand", "state", "settings", "lock", "transfer-host",
+      "kick", "unban", "set-password"];
+    // rate limit درون‌حافظه‌ای per-socket پیش از auth و پیش از صف قفل؛
+    // سیل پیام ناشناخته/خراب هم سطل جدا دارد و به auth نمی‌رسد.
+    if (!this.preQueueRate("sock:" + socketId + ":all", 240, 60000)) {
+      if (KNOWN.includes(type)) this.send(ws, { type: "rate-limited" });
+      return;
+    }
+    if (!KNOWN.includes(type)) {
+      this.preQueueRate("sock:" + socketId + ":unknown", 20, 60000);
+      return;
+    }
+    const typeLimit = type === "join" ? 10 :
+      type === "ping" ? 30 :
+      ["chat", "dm", "e2ee-epoch", "e2ee-request", "e2ee-ack"].includes(type) ? 90 :
+      ["state", "reaction", "hand"].includes(type) ? 120 : 90;
+    if (!this.preQueueRate("sock:" + socketId + ":" + type, typeLimit, 60000)) {
+      this.send(ws, { type: "rate-limited" });
+      return;
+    }
+    if (["join", "settings", "lock", "transfer-host", "kick", "unban",
+         "set-password"].includes(type)) {
+      try {
+        return await this.withLock(() => this._wsMessageInner(ws, raw),
+          { deadline: Date.now() + LOCK_OP_DEADLINE_MS });
+      } catch (e) {
+        if (e && (e.code === "queue-full" || e.code === "deadline-exceeded")) {
+          this.send(ws, { type: "rate-limited" });
+          return;
+        }
+        throw e;
+      }
+    }
+    return this._wsMessageInner(ws, raw);
+  }
+
+  async _wsMessageInner(ws, raw) {
     if (typeof raw !== "string" || raw.length > 16384) { ws.close(1009, "too big"); return; }
     let msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
     if (!isPlainObject(msg) || typeof msg.type !== "string") return;
-    const att0 = ws.deserializeAttachment();
-    if (att0 && this._closedHandled.has(att0.id)) return;
-    const lockedTypes = ["join", "approve", "reject", "kick", "transfer-host",
-                         "settings", "lock", "set-password"];
-    const knownTypes = lockedTypes.concat(["ping", "chat", "reaction", "hand",
-      "state", "e2ee-epoch", "e2ee-plain"]);
-    if (att0) {
-      if (!knownTypes.includes(msg.type)) {
-        const unknownTimes = this.rateOk(att0, "unknownTimes", 20, 60000);
-        if (!unknownTimes) return;
-        ws.serializeAttachment(Object.assign({}, att0, { unknownTimes }));
-        return;
-      }
-      if (lockedTypes.includes(msg.type)) {
-        // سقف پیش از قفل: سیل پیام قفلی صف سریال اتاق را پر نمی‌کند.
-        const lockedTimes = this.rateOk(att0, "lockedTimes", 180, 60000);
-        if (!lockedTimes) return;
-        ws.serializeAttachment(Object.assign({}, att0, { lockedTimes }));
-        // رد سریع بدون صف، جایی که از روی وضعیت سوکت معلوم است.
-        if (msg.type !== "join" && att0.name === null) return;
-        if (msg.type === "join" && att0.name !== null) return;
-        if (msg.type !== "join" && att0.name !== null && !att0.pending && !att0.host) {
-          this.send(ws, { type: "forbidden" });
-          return;
-        }
-        if (att0.pending && msg.type !== "join") return;
-      }
-    }
-    // ورود و کنترل‌های میزبان و افزودن چت سریال اجرا می‌شوند تا تصمیم‌ها
-    // و تاریخچه‌ی چت روی هم نیفتند.
-    if (lockedTypes.includes(msg.type) || msg.type === "chat") {
-      return this.withLock(() => this.handleMessage(ws, msg));
-    }
-    return this.handleMessage(ws, msg);
-  }
-
-  async handleMessage(ws, msg) {
     let att = ws.deserializeAttachment();
-    if (!att || this._closedHandled.has(att.id)) return;
+    if (!att || att.gone) return;
 
     if (msg.type === "join" && att.name === null) {
+      if (!att.uid) { this.send(ws, { type: "unauthorized" }); ws.close(4401, "unauthorized"); return; }
       if (att.deadline && Date.now() > att.deadline) { ws.close(1013, "join timeout"); return; }
-      // منتظرِ بدون میزبان میزبان نمی‌شود؛ پیش از سازنده‌ی تازه بسته می‌شود.
-      if (this.peers().length === 0 && this.pendingList().length) {
-        this.closePendingHostLeft();
-      }
-      const name = cleanName(msg.name);
-      const pub = (msg.e2eePub && typeof msg.e2eePub === "object" &&
-        typeof msg.e2eePub.x === "string" && typeof msg.e2eePub.y === "string" &&
-        PUB_COORD_RE.test(msg.e2eePub.x) && PUB_COORD_RE.test(msg.e2eePub.y))
-        ? { kty: "EC", crv: "P-256", x: msg.e2eePub.x, y: msg.e2eePub.y } : null;
-      const pubKey = pub ? pub.x + "." + pub.y : null;
-      const pubFp = pubKey ? await pubKeyFingerprint(pubKey) : null;
-      const banned = await this.bannedSets();
-      if ((pubKey && banned.pubs.has(pubKey)) || (att.src && banned.srcs.has(att.src))) {
-        this.send(ws, { type: "banned" });
-        ws.close(4001, "banned");
+      const uidPeers = this.peers()
+        .filter((p) => String(p.att.uid) === String(att.uid)).length;
+      const uidJoining = this.joiningUids.get(String(att.uid)) || 0;
+      if (uidPeers + uidJoining >= MAX_PEERS_PER_UID) {
+        this.send(ws, { type: "full", max: MAX_PEERS_PER_UID, perUid: true });
+        ws.close(1013, "per-uid cap");
         return;
       }
-      const others = this.peers();
-      if (others.length && (await this.rejectCooldownActive(att.src, pubKey))) {
-        this.send(ws, { type: "rejected", cooldown: true });
-        ws.close(4003, "reject cooldown");
-        return;
-      }
-      const isCreator = others.length === 0;
-      // اتاق خالیِ منقضی: همه‌ی وضعیت قبلی دور ریخته می‌شود.
-      const emptySince = await this.ctx.storage.get("emptySince");
-      const emptyExpired = !!emptySince && Date.now() - emptySince >= EMPTY_ROOM_TTL_MS;
-      if (isCreator && emptyExpired) {
-        await this.resetRoomState();
-        await this.ctx.storage.delete("emptySince");
-      }
-      // اتاق خالی ولی هنوز در پنجره‌ی TTL: قفل/رمز/ممنوعیت قبلی می‌مانند و
-      // فقط اتاق تازه یا منقضی اجازه‌ی اعمال تنظیمات سازنده را دارد.
-      const reuseExisting = isCreator && !!emptySince && !emptyExpired;
-      const freshCreator = isCreator && !reuseExisting;
-      // سازنده می‌تواند تنظیمات را پیش از آمدن بقیه از لابی اعمال کند؛
-      // تنظیمات ارسالیِ کسی که به اتاق پرشده/محافظت‌شده می‌پیوندد نادیده گرفته می‌شود.
-      let settings = freshCreator
-        ? sanitizeSettings(msg.settings)
-        : await this.getSettings();
-      if (!freshCreator && others.length >= settings.maxPeers) {
-        this.send(ws, { type: "full", max: settings.maxPeers });
+      // رزرو هم‌زمان پیش از هر await: نفر نهم در ورود هم‌زمان هم رد می‌شود.
+      if (this.peers().length + this.joining.size >= MAX_PEERS) {
+        this.send(ws, { type: "full", max: MAX_PEERS });
         ws.close(1013, "room full");
         return;
       }
-      if (!freshCreator && settings.locked) {
-        this.send(ws, { type: "locked" });
-        ws.close(1013, "room locked");
-        return;
-      }
-      if (await this.usageCapExceeded()) {
-        this.send(ws, { type: "usage-cap" });
-        ws.close(1013, "usage cap");
-        return;
-      }
-      // رمز اتاق: سازنده تعیین‌ش می‌کند؛ تازه‌وارد پیش از تأیید/ورود سنجیده می‌شود.
-      if (freshCreator) {
-        const pw = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
-        if (pw && pw.length < 4) {
-          this.send(ws, { type: "password-too-short" });
-          ws.close(4004, "password");
+      this.joining.add(att.id);
+      this.joiningUids.set(String(att.uid), uidJoining + 1);
+      const claimedOwnerSlot = !this.ownerClaimUid;
+      if (claimedOwnerSlot) this.ownerClaimUid = att.uid;
+      let joinedOk = false;
+      try {
+        const emptySince = await this.ctx.storage.get("emptySince");
+        const expired = emptySince && Date.now() - emptySince >= EMPTY_ROOM_TTL_MS &&
+          this.peers().length === 0;
+        if (expired) {
+          const closing = await this.loadClosing().catch(() => []);
+          await this.loadPendingUsage().catch(() => {});
+          if (!closing.length && !(this.pendingUsageUnits > 0)) {
+            await this.ctx.storage.deleteAll();
+            this._closingCache = [];
+            this.ownerClaimUid = att.uid;
+          }
+        }
+        // لغو دسترسی بین upgrade و join قطعی است؛ خطای گذرا ورود تازه را
+        // موقت رد می‌کند، نه اینکه کاربر را لغوشده اعلام کند.
+        const authR = await authCall(this.env, "/auth/user-get",
+          { uid: String(att.uid) });
+        const authUser = authR.data && authR.data.user;
+        if (!authR.ok && authR.transient) {
+          this.send(ws, { type: "auth-unavailable" });
+          ws.close(1013, "auth unavailable");
           return;
         }
-        const res = await this.setRoomPassword(pw);
-        settings.hasPassword = res.hasPassword;
-      } else {
-        const pwHash = await this.ctx.storage.get("pwHash");
-        if (settings.hasPassword && !pwHash) {
-          // هش گم شده: بسته رد می‌شود، هرگز باز نمی‌شود.
-          this.send(ws, { type: "password-wrong", needed: true });
-          ws.close(4004, "password");
+        if (!authR.ok || !authUser || authUser.status !== "approved") {
+          this.send(ws, { type: "unauthorized" });
+          ws.close(4401, "unauthorized");
           return;
         }
-        if (pwHash) {
-          const given = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
-          // رمز خالی یعنی «هنوز وارد نکرده» (کشف رمزدار بودن اتاق)، حدس نیست.
-          if (!given) {
-            this.send(ws, { type: "password-wrong", needed: true });
-            ws.close(4004, "password");
-            return;
-          }
-          // تلاش پیش از PBKDF2 رزرو/شمرده می‌شود؛ بعد از سقف رمز بررسی نمی‌شود.
-          const reserve = await this.pwReserve(att.src);
-          if (reserve.blocked) {
-            this.send(ws, { type: "password-rate", needed: true,
-              retryAfterMs: reserve.retryAfterMs });
-            ws.close(4004, "password");
-            return;
-          }
-          const okPw = await this.checkRoomPassword(given, pwHash, true);
-          if (!okPw) {
-            // رزرو همان سابقه‌ی تلاش اشتباه می‌ماند.
-            this.send(ws, { type: "password-wrong", needed: true });
-            ws.close(4004, "password");
-            return;
-          }
-          await this.pwRefund(att.src, reserve.ts);
+        let ownerUid = await this.ctx.storage.get("ownerUid");
+        const bans = (await this.ctx.storage.get("bans")) || [];
+        if (bans.some((b) => String(b.uid) === String(att.uid))) {
+          this.send(ws, { type: "banned" });
+          ws.close(4403, "banned");
+          return;
         }
-      }
-      // داده‌های لازم برای تصمیم نهایی، پیش از بخش هم‌زمان خوانده می‌شوند.
-      const approvedPubs = (await this.ctx.storage.get("approvedPubs")) || [];
-      const approvedPlain = (await this.ctx.storage.get("approvedPlain")) || {};
-      const resumeHashes = (await this.ctx.storage.get("resumeHashes")) || {};
-      const presentedHash = (typeof msg.resumeToken === "string" && msg.resumeToken)
-        ? await sha256Hex(msg.resumeToken.slice(0, 128)) : null;
-      const storedSettings = await this.getSettings();
-      const freshPwHash = await this.ctx.storage.get("pwHash");
-      const now = Date.now();
-      // ===== بازبینی نهایی + ثبت: از اینجا تا serialize هیچ await نیست =====
-      const finalPeers = this.peers();
-      const finalPending = this.pendingList();
-      const finalCreator = finalPeers.length === 0;
-      if (att.deadline && now > att.deadline) { ws.close(1013, "join timeout"); return; }
-      if (!finalCreator && freshCreator) {
-        // در فاصله‌ی awaitها کسی حاضر شده: دیگر سازنده نیستیم و رمز مهمان
-        // سنجیده نشده، پس با تنظیمات ذخیره‌شده دوباره سنجیده می‌شویم.
-        settings = storedSettings;
-        if (finalPeers.length >= settings.maxPeers) {
+        let isNewOwner = !ownerUid && this.ownerClaimUid === att.uid;
+        for (let wait = 0; !ownerUid && !isNewOwner && wait < 20; wait++) {
+          await new Promise((r) => setTimeout(r, 60));
+          ownerUid = await this.ctx.storage.get("ownerUid");
+          if (!ownerUid && !this.ownerClaimUid) {
+            this.ownerClaimUid = att.uid;
+            isNewOwner = true;
+          } else if (!ownerUid && this.ownerClaimUid === att.uid) {
+            isNewOwner = true;
+          }
+        }
+        const settings = isNewOwner ? sanitizeSettings(msg.settings) : await this.getSettings();
+        const isOwner = isNewOwner || String(ownerUid || "") === String(att.uid);
+        const isAdmin = this.isAdminUid(att.uid);
+        const joinPassword = typeof msg.password === "string" ? msg.password : "";
+        if (isNewOwner) {
+          settings.hasPassword = !!joinPassword;
+          if (joinPassword && joinPassword.length < PW_MIN_LEN) {
+            this.send(ws, { type: "password-too-short" });
+            ws.close(4004, "password");
+            return;
+          }
+          if (joinPassword.length > PW_MAX_LEN) {
+            this.send(ws, { type: "password-too-long" });
+            ws.close(4004, "password");
+            return;
+          }
+        } else {
+          const pwHash = await this.ctx.storage.get("pwHash");
+          settings.hasPassword = !!(settings.hasPassword || pwHash);
+          // تصمیم صریح قفل: مالک و مدیر از قفل رد می‌شوند؛ مهمان نه،
+          // حتی اگر مالک/مدیر داخل اتاق حاضر باشد.
+          if (settings.locked && !isOwner && !isAdmin) {
+            this.send(ws, { type: "locked" });
+            ws.close(1013, "room locked");
+            return;
+          }
+          if (this.peers().length >= settings.maxPeers) {
+            this.send(ws, { type: "full", max: settings.maxPeers });
+            ws.close(1013, "room full");
+            return;
+          }
+          if (settings.hasPassword && !isOwner && !isAdmin) {
+            if (!pwHash) {
+              this.send(ws, { type: "password-broken" });
+              ws.close(4004, "password");
+              return;
+            }
+            if (!joinPassword) {
+              this.send(ws, { type: "password-needed", needed: true });
+              ws.close(4004, "password");
+              return;
+            }
+            if (joinPassword.length > PW_MAX_LEN) {
+              this.send(ws, { type: "password-too-long", needed: true });
+              ws.close(4004, "password");
+              return;
+            }
+            const src = "uid:" + String(att.uid);
+            const reserve = await this.pwReserve(src);
+            if (reserve.blocked) {
+              this.send(ws, { type: "password-rate", needed: true,
+                retryAfterMs: reserve.retryAfterMs });
+              ws.close(4004, "password");
+              return;
+            }
+            const pwOk = await this.checkRoomPassword(joinPassword, true);
+            if (!pwOk) {
+              this.send(ws, { type: "password-wrong", needed: true });
+              ws.close(4004, "password");
+              return;
+            }
+            await this.pwRefund(src, reserve.ts);
+          }
+        }
+        if (msg.chatOnly && !settings.chatOn) {
+          this.send(ws, { type: "chat-off-join" });
+          ws.close(1013, "chat off");
+          return;
+        }
+        const units = await this.usageUnits();
+        if (!msg.chatOnly && (units === null || units >= USAGE_CAP_UNITS)) {
+          this.send(ws, { type: "usage-cap" });
+          ws.close(1013, "usage cap");
+          return;
+        }
+        const pub = await validatePub(msg.pub);
+        // بخش نهایی بدون await: سقف اتاق/per-uid و ثبت عضویت اتمیک است.
+        const freshJoin = ws.deserializeAttachment();
+        if (!freshJoin || freshJoin.gone || freshJoin.name !== null) return;
+        att = freshJoin;
+        const others = this.peers();
+        if (others.length >= settings.maxPeers) {
           this.send(ws, { type: "full", max: settings.maxPeers });
           ws.close(1013, "room full");
           return;
         }
-        if (settings.locked) {
+        if (others.filter((p) => String(p.att.uid) === String(att.uid)).length >=
+            MAX_PEERS_PER_UID) {
+          this.send(ws, { type: "full", max: MAX_PEERS_PER_UID, perUid: true });
+          ws.close(1013, "per-uid cap");
+          return;
+        }
+        if (settings.locked && !isOwner && !isAdmin) {
           this.send(ws, { type: "locked" });
           ws.close(1013, "room locked");
           return;
         }
-        if (settings.hasPassword || freshPwHash) {
-          this.send(ws, { type: "password-wrong", needed: true });
-          ws.close(4004, "password");
-          return;
+        const name = cleanName(msg.name || att.tgName || "", 24) || "Guest";
+        const existingHost = others.find((p) => p.att.host && this.canControl(p.att));
+        const staleHosts = others.filter((p) => p.att.host &&
+          (!this.canControl(p.att) || (isOwner && p.att.id !== att.id)));
+        const eligible = !msg.chatOnly && (isOwner || isAdmin);
+        const isHost = eligible && (isOwner || !existingHost);
+        const now = Date.now();
+        const plain = !!msg.plain || !pub;
+        for (const stale of staleHosts) {
+          this.patchAttachment(stale.ws, { host: false });
         }
-      } else if (finalCreator && !isCreator) {
-        settings = storedSettings; // میزبان تازه با تنظیمات موجود اتاق
-      } else if (!finalCreator) {
-        settings = storedSettings;
-        if (finalPeers.length >= settings.maxPeers) {
-          this.send(ws, { type: "full", max: settings.maxPeers });
-          ws.close(1013, "room full");
-          return;
+        const mine = this.patchAttachment(ws, {
+          name, token: crypto.randomUUID(), tokenExp: now + TOKEN_TTL_MS,
+          prevToken: null, prevTokenExp: 0,
+          host: isHost, isOwner, joinedAt: now, lastAccrue: now, lastPing: now,
+          lastAuthCheck: now, lastAuthOkAt: now, authFailSince: 0, deadline: 0,
+          chatOnly: !!msg.chatOnly, pub, plain,
+          state: { micOn: false, camOn: false, audioOnly: false,
+                   sharing: false, e2ee: false, plain, chatOnly: !!msg.chatOnly },
+        });
+        if (!mine) return;
+        this.noteMembership();
+        await this.ctx.storage.delete("emptySince");
+        if (isNewOwner) {
+          await this.ctx.storage.put("ownerUid", att.uid);
+          if (joinPassword) {
+            const res = await this.setRoomPassword(joinPassword);
+            settings.hasPassword = !!(res.ok && res.hasPassword);
+          } else {
+            await this.ctx.storage.delete("pwHash");
+            settings.hasPassword = false;
+          }
+          await this.saveSettings(settings);
         }
-        if (settings.locked) {
-          this.send(ws, { type: "locked" });
-          ws.close(1013, "room locked");
-          return;
+        if (isHost) await this.ctx.storage.put("hostId", att.id);
+        else if (staleHosts.length && !existingHost) {
+          await this.ctx.storage.delete("hostId");
         }
-      }
-      if ((pubKey && banned.pubs.has(pubKey)) || (att.src && banned.srcs.has(att.src))) {
-        this.send(ws, { type: "banned" });
-        ws.close(4001, "banned");
+        const history = (await this.ctx.storage.get("chat")) || [];
+        const freshMine = this.freshPeer(ws) || mine;
+        this.send(ws, {
+          type: "welcome", id: att.id, token: freshMine.token,
+          host: !!freshMine.host, history,
+          uid: att.uid, joinedAt: now,
+          hostId: freshMine.host ? att.id :
+            (existingHost ? existingHost.att.id : null),
+          ownerUid: isNewOwner ? att.uid : ownerUid || null,
+          bans: this.canControl(freshMine) ? bans : [],
+          usage: (isOwner || isAdmin) ? this.usageInfo(units) : null,
+          locked: settings.locked, settings,
+          peers: this.peers().filter((p) => p.att.id !== att.id)
+            .map((p) => this.publicPeer(p.att)),
+        });
+        joinedOk = true;
+        this.broadcast({ type: "peer-joined", peer: this.publicPeer(freshMine) }, att.id);
+        if (isHost && existingHost && existingHost.att.id !== att.id) {
+          this.broadcast({ type: "host-changed", hostId: att.id, name });
+        }
+        await this.scheduleNextAlarm();
         return;
-      }
-      // اتاق رمزنگاری‌شده‌ی خصوصی: تازه‌وارد منتظر تأیید میزبان می‌ماند.
-      // بازگشت با کلید تأییدشده فقط با توکن بازگشت معتبر مستقیم است؛
-      // ادعای کلید بدون توکن دوباره به صف تأیید می‌رود.
-      const needsApproval = settings.e2ee && !settings.publicRoom && !finalCreator;
-      const resumeRec = pubKey ? resumeHashes[pubKey] : null;
-      const resumeOk = !!(pubKey && approvedPubs.includes(pubKey) && presentedHash &&
-        resumeRec && typeof resumeRec === "object" && resumeRec.exp > now &&
-        typeof resumeRec.hash === "string" && timingSafeEqualHex(presentedHash, resumeRec.hash) &&
-        !!approvedPlain[pubKey] === !!msg.e2eePlain);
-      if (needsApproval && !resumeOk) {
-        if (finalPending.length >= 8) {
-          this.send(ws, { type: "full", max: settings.maxPeers });
-          ws.close(1013, "queue full");
-          return;
+      } finally {
+        this.joining.delete(att.id);
+        const left = (this.joiningUids.get(String(att.uid)) || 1) - 1;
+        if (left > 0) this.joiningUids.set(String(att.uid), left);
+        else this.joiningUids.delete(String(att.uid));
+        if (!joinedOk && this.ownerClaimUid === att.uid) {
+          const storedOwner = await this.ctx.storage.get("ownerUid").catch(() => null);
+          if (!storedOwner) this.ownerClaimUid = null;
         }
-        ws.serializeAttachment(Object.assign({}, att, {
-          name, pending: true, joinedAt: now, deadline: now + 120000,
-          e2eePub: pub, e2eeSig: null, e2eeFp: pubFp,
-          e2eePlain: !!msg.e2eePlain, e2eeCapable: !!msg.e2eeCapable,
-        }));
-        const hostEntry = this.peers().find((p) => p.att.host);
-        this.send(ws, { type: "pending", e2ee: true,
-          hostName: hostEntry ? hostEntry.att.name : "", fp: pubFp });
-        await this.notifyHostQueue();
-        await this.scheduleAlarm();
-        return;
       }
-      const mine = Object.assign({}, att, {
-        name, token: crypto.randomUUID(), tokenExp: now + TOKEN_TTL_MS,
-        host: finalCreator, joinedAt: now, lastAccrue: now, deadline: 0,
-        e2eePub: pub,
-        e2eeSig: null,
-        e2eeFp: pubFp,
-        e2eePlain: !!msg.e2eePlain,
-        e2eeCapable: !!msg.e2eeCapable,
-      });
-      ws.serializeAttachment(mine);
-      // ===== ثبت انجام شد؛ awaitهای بعدی وضعیت حاضرها را عوض نمی‌کنند =====
-      await this.ctx.storage.delete("emptySince");
-      if (finalCreator) {
-        await this.ctx.storage.put("hostId", att.id);
-        await this.saveSettings(settings);
-      }
-      let resumeToken = null;
-      // ورود مستقیم اتاق عمومی تأیید میزبان نیست و توکن بازگشت نمی‌گیرد؛
-      // فقط سازنده و بازگشتِ قبلاً تأییدشده توکن تازه می‌گیرند.
-      if (settings.e2ee && pub && (finalCreator || resumeOk)) {
-        resumeToken = await this.issueResumeToken(pub, mine.e2eePlain);
-      }
-      await this.sendWelcome(ws, mine, settings, resumeToken);
-      await this.ensureHost();
-      if (finalCreator) await this.notifyHostQueue();
-      return;
     }
 
-    if (att.name === null) return; // پیش از ورود هیچ پیام دیگری پذیرفته نیست
-    if (att.pending) {
-      // منتظر تأیید: فقط رضایت «بدون رمزنگاری» یا لغو (بستن سوکت) ممکن است.
-      if (msg.type === "e2ee-plain" && !att.e2eePlain) {
-        ws.serializeAttachment(Object.assign({}, att, { e2eePlain: true }));
-        await this.notifyHostQueue();
-      }
-      return;
+    if (att.name === null) return;
+    const FORCE_AUTH = ["chat", "dm", "e2ee-epoch", "e2ee-request", "e2ee-ack",
+      "settings",
+      "lock", "set-password", "transfer-host", "kick", "unban"];
+    const CACHED_AUTH = ["state", "reaction", "hand"];
+    if (FORCE_AUTH.includes(msg.type) || CACHED_AUTH.includes(msg.type)) {
+      const checked = await this.ensureAuthorized(
+        ws, att, FORCE_AUTH.includes(msg.type));
+      if (!checked) return;
+      att = checked;
     }
-    // هر پیام از عضو حاضر زمان مصرفش را از lastAccrue ثبت می‌کند؛ پس کلاینت
-    // بی‌ping هم نمی‌تواند از سقف مصرف فرار کند.
-    await this.accruePeer(ws, USAGE_ACCRUE_INTERVAL_MS);
-    att = ws.deserializeAttachment() || att;
-    // پیام «published» از مرورگر عمداً نادیده گرفته می‌شود؛ اعلام track فقط
-    // از مسیر سرور (بعد از انتشار موفق روی SFU) انجام می‌شود.
 
     if (msg.type === "ping") {
-      const pingTimes = this.rateOk(att, "pingTimes", 20, 60000);
-      if (!pingTimes) return;
       const now = Date.now();
-      const baseAtt = ws.deserializeAttachment() || att;
-      const patch = { pingTimes };
-      // تماس طولانی: مهلت توکن ورود با ping تازه می‌شود (توکنِ منقضی زنده نمی‌شود).
-      if (baseAtt.token && baseAtt.tokenExp && baseAtt.tokenExp > now) {
-        patch.tokenExp = now + TOKEN_TTL_MS;
-      }
-      ws.serializeAttachment(Object.assign({}, baseAtt, patch));
-      await this.withLock(() => this.ensureHost());
-      const fresh = ws.deserializeAttachment() || att;
-      if (await this.usageCapExceeded()) {
-        await this.closeRoomUsageCap();
+      const fresh0 = this.freshPeer(ws);
+      if (!fresh0) return;
+      const pingTimes = this.rateOk(fresh0, "pingTimes", 20, 60000);
+      if (!pingTimes || (fresh0.lastPing && now - fresh0.lastPing < 5000)) {
+        this.send(ws, { type: "ping-rate" });
         return;
       }
+      const checked = await this.ensureAuthorized(ws, fresh0, false);
+      if (!checked) return;
+      const claimed = this.claimUsage(ws, now);
+      if (claimed > 0) await this.accrueUnits(claimed);
+      const usage = await this.usageUnitsDetailed();
+      const fresh1 = this.freshPeer(ws);
+      if (!fresh1) return;
+      let usageFailSince = 0;
+      if (usage.units === null) {
+        usageFailSince = fresh1.usageFailSince || now;
+        if (!fresh1.chatOnly && now - usageFailSince > USAGE_TRANSIENT_GRACE_MS) {
+          await this.evictPeer(ws, fresh1, "usage-cap", 1013);
+          return;
+        }
+      } else if (!fresh1.chatOnly && usage.units >= USAGE_CAP_UNITS) {
+        await this.evictPeer(ws, fresh1, "usage-cap", 1013);
+        return;
+      }
+      // توکن عضویت در ping تازه می‌شود؛ توکن قبلی ده دقیقه مهلت دارد تا
+      // درخواست رسانه‌ی در حال انجام با چرخش توکن نشکند.
+      const rotateToken = !fresh1.tokenExp ||
+        fresh1.tokenExp - now < 60 * 60 * 1000;
+      const fresh = this.patchAttachment(ws, Object.assign(
+        { lastPing: now, pingTimes, usageFailSince },
+        rotateToken ? {
+          prevToken: fresh1.token || null,
+          prevTokenExp: now + 10 * 60 * 1000,
+          token: crypto.randomUUID(),
+          tokenExp: now + TOKEN_TTL_MS,
+        } : {}));
+      if (!fresh) return;
       const settings = await this.getSettings();
-      const meNow = ws.deserializeAttachment() || fresh;
+      const fresh2 = this.freshPeer(ws);
+      if (!fresh2) return;
       this.send(ws, { type: "sync", settings, locked: settings.locked,
+        token: rotateToken ? fresh.token : undefined,
+        tokenExp: fresh.tokenExp,
         hostId: (await this.ctx.storage.get("hostId")) || null,
-        // به‌روزرسانی دوره‌ای مصرف (با هر ping) فقط برای میزبان.
-        usage: meNow.host ? await this.usageInfo() : null,
+        bans: this.canControl(fresh2) ? ((await this.ctx.storage.get("bans")) || []) : [],
+        usage: (fresh2.isOwner || this.isAdminUid(fresh2.uid))
+          ? this.usageInfo(usage.units) : null,
         peers: this.peers().filter((p) => p.att.id !== att.id)
           .map((p) => this.publicPeer(p.att)) });
       return;
     }
 
     if (msg.type === "chat") {
-      const roomSettingsNow = await this.getSettings();
-      if (!roomSettingsNow.chatOn) {
+      // mid اجباری است و plain فقط از فرستنده‌ی plain پذیرفته می‌شود؛
+      // فرستنده‌ی رمزنگاری‌شده متن باز و فرستنده‌ی plain ciphertext نمی‌فرستد.
+      const mid = typeof msg.mid === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(msg.mid) ? msg.mid : null;
+      if (!mid) { this.send(ws, { type: "chat-rejected" }); return; }
+      if (!(await this.getSettings()).chatOn) {
         this.send(ws, { type: "chat-off" });
         return;
       }
-      // در اتاق E2EE متن باز از عضو رمزنگاری‌شده پذیرفته نمی‌شود؛ سرور فقط
-      // متن رمز را می‌بیند. عضو «بدون رمزنگاری» (با هشدار و انتخاب خودش) جداست.
-      let enc = null;
-      if (msg.enc && typeof msg.enc === "object" &&
-          Number.isInteger(msg.enc.epoch) &&
-          typeof msg.enc.iv === "string" && msg.enc.iv.length <= 32 &&
-          typeof msg.enc.ct === "string" && msg.enc.ct.length <= 4096 &&
-          /^[A-Za-z0-9_-]+$/.test(msg.enc.iv) && /^[A-Za-z0-9_-]+$/.test(msg.enc.ct)) {
-        enc = { epoch: msg.enc.epoch >>> 0, iv: msg.enc.iv, ct: msg.enc.ct };
+      const fresh = this.freshPeer(ws);
+      if (!fresh) return;
+      let entry;
+      if (fresh.plain) {
+        if (msg.iv !== undefined || msg.ct !== undefined ||
+            msg.epoch !== undefined) {
+          this.send(ws, { type: "chat-rejected" });
+          return;
+        }
+        const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 500) : "";
+        if (!text) return;
+        entry = { from: fresh.id, name: fresh.name, text, plain: true, mid,
+          ts: Date.now() };
+      } else {
+        if (msg.text !== undefined || msg.plain) {
+          this.send(ws, { type: "chat-rejected" });
+          return;
+        }
+        const iv = typeof msg.iv === "string" ? msg.iv : "";
+        const ct = typeof msg.ct === "string" ? msg.ct : "";
+        if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{1,2000}$/.test(ct)) return;
+        if (!Number.isInteger(msg.epoch) || msg.epoch < 0) {
+          this.send(ws, { type: "chat-rejected" });
+          return;
+        }
+        entry = { from: fresh.id, name: fresh.name, iv, ct,
+          epoch: msg.epoch >>> 0, mid, ts: Date.now() };
       }
-      const text = enc ? "" : String(msg.text || "").slice(0, 500).trim();
-      if (!enc && !text) return;
-      if (roomSettingsNow.e2ee && !att.e2eePlain && !enc) {
-        this.send(ws, { type: "chat-e2ee-required" });
+      const times = this.rateOk(fresh, "chatTimes", 20, 60000);
+      if (!times) { this.send(ws, { type: "chat-rate" }); return; }
+      if (!this.patchAttachment(ws, { chatTimes: times })) return;
+      // append تاریخچه سریال است تا چت‌های هم‌زمان هم را پاک نکنند؛
+      // سقف هم تعدادی است هم بایتی. پیش از append وضعیت تازه بازبینی می‌شود.
+      const append = async () => {
+        const sender = this.freshPeer(ws);
+        if (!sender || !!sender.plain !== !!entry.plain) return;
+        if (!(await this.getSettings()).chatOn) return;
+        entry.name = sender.name;
+        let history = ((await this.ctx.storage.get("chat")) || [])
+          .concat(entry).slice(-100);
+        const enc = new TextEncoder();
+        while (history.length > 1 &&
+               enc.encode(JSON.stringify(history)).length > MAX_CHAT_HISTORY_BYTES) {
+          history.shift();
+        }
+        await this.ctx.storage.put("chat", history);
+        this.broadcast(Object.assign({ type: "chat" }, entry));
+      };
+      const run = this._chatLock.then(append, append);
+      this._chatLock = run.then(() => {}, () => {});
+      await run;
+      return;
+    }
+
+    if (msg.type === "dm") {
+      const mid = typeof msg.mid === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(msg.mid) ? msg.mid : null;
+      if (!mid || msg.text !== undefined || msg.plain) {
+        this.send(ws, { type: "dm-unavailable" });
         return;
       }
-      const times = this.rateOk(att, "chatTimes", 20, 60000);
+      if (!(await this.getSettings()).chatOn) {
+        this.send(ws, { type: "chat-off" });
+        return;
+      }
+      const bans = (await this.ctx.storage.get("bans")) || [];
+      const banned = (uid) => bans.some((b) => String(b.uid) === String(uid));
+      // بعد از هر await، فرستنده و گیرنده از تازه‌ترین attachment خوانده
+      // می‌شوند؛ اخراج/plainشدن وسط راه پیام را زنده نمی‌کند.
+      const sender = this.freshPeer(ws);
+      const target = typeof msg.to === "string" && sender && msg.to !== sender.id
+        ? this.peers().find((p) => p.att.id === msg.to) : null;
+      if (!sender || !target || banned(sender.uid) || banned(target.att.uid) ||
+          sender.plain || !sender.pub || target.att.plain || !target.att.pub) {
+        this.send(ws, { type: "dm-unavailable" });
+        return;
+      }
+      const iv = typeof msg.iv === "string" ? msg.iv : "";
+      const ct = typeof msg.ct === "string" ? msg.ct : "";
+      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{1,2000}$/.test(ct)) {
+        this.send(ws, { type: "dm-unavailable" });
+        return;
+      }
+      const times = this.rateOk(sender, "chatTimes", 20, 60000);
       if (!times) { this.send(ws, { type: "chat-rate" }); return; }
-      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
-        { chatTimes: times }));
-      const entry = enc
-        ? { from: att.id, name: att.name, enc, ts: Date.now() }
-        : { from: att.id, name: att.name, text, plain: !!att.e2eePlain, ts: Date.now() };
-      const history = ((await this.ctx.storage.get("chat")) || []).concat(entry).slice(-100);
-      await this.ctx.storage.put("chat", history);
-      this.broadcast(Object.assign({ type: "chat" }, entry));
+      if (!this.patchAttachment(ws, { chatTimes: times })) return;
+      const targetFresh = this.peers().find((p) => p.att.id === target.att.id);
+      if (!targetFresh || targetFresh.att.plain || !targetFresh.att.pub) {
+        this.send(ws, { type: "dm-unavailable" });
+        return;
+      }
+      const entry = { type: "dm", dm: true, from: sender.id, name: sender.name,
+        to: targetFresh.att.id, toName: targetFresh.att.name, iv, ct, mid,
+        ts: Date.now() };
+      this.send(targetFresh.ws, entry);
+      this.send(ws, entry);
+      return;
+    }
+
+    if (msg.type === "e2ee-epoch") {
+      const fresh = this.freshPeer(ws);
+      if (!fresh || !fresh.pub || fresh.plain) return;
+      if (typeof msg.to !== "string" || msg.to === fresh.id) return;
+      if (!Number.isInteger(msg.epoch) || msg.epoch < 0) return;
+      // سقف seq سرور: نه seq نجومی، نه پرش بزرگ که seqهای آینده را بسوزاند.
+      if (!Number.isInteger(msg.seq) || msg.seq < 1 ||
+          msg.seq > MAX_EPOCH_SEQ ||
+          msg.seq > (fresh.lastEpochSeq || 0) + MAX_EPOCH_SEQ_JUMP) return;
+      const iv = typeof msg.iv === "string" ? msg.iv : "";
+      const ct = typeof msg.ct === "string" ? msg.ct : "";
+      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{40,128}$/.test(ct)) return;
+      const target = this.peers().find((p) => p.att.id === msg.to);
+      if (!target || !target.att.pub || target.att.plain) return;
+      const rh = typeof msg.rh === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(msg.rh) ? msg.rh : null;
+      const level = Number.isInteger(msg.level) && msg.level >= 0 &&
+        msg.level <= 100000 ? msg.level : 0;
+      if (this.distributorId() !== fresh.id) {
+        // جایگزین فقط بعد از مهلت کلاینت (۶ ثانیه از اولین تغییر عضویت
+        // بی‌چرخش) یا درخواستِ کهنه‌شده‌ی ۳ ثانیه‌ای relay می‌شود؛
+        // درخواست کلاینت در مهلت منهای ۳ ثانیه می‌آید تا این گیت باز شود.
+        const nowMs = Date.now();
+        const sinceReq = nowMs - (this._lastEpochRequestAt || 0);
+        const pendingAge = this._epochPendingSince
+          ? nowMs - this._epochPendingSince : -1;
+        const agedRequest = sinceReq >= 3000 && sinceReq < 90000;
+        const agedPending = pendingAge >= 6000 && pendingAge < 90000;
+        if (!agedRequest && !agedPending) return;
+      }
+      let isNewRotation = false;
+      const patched = this.patchAttachment(ws, (cur) => {
+        if (!cur.pub || cur.plain || msg.seq < (cur.lastEpochSeq || 0) ||
+            msg.seq > (cur.lastEpochSeq || 0) + MAX_EPOCH_SEQ_JUMP) return null;
+        const times = this.rateOk(cur, "epochTimes", 120, 60000);
+        if (!times) return null;
+        let rotationTimes = cur.rotationTimes || [];
+        isNewRotation = msg.seq > (cur.lastEpochSeq || 0);
+        if (isNewRotation) {
+          rotationTimes = this.rateOk(cur, "rotationTimes", 12, 60000);
+          if (!rotationTimes) return null;
+        }
+        return { epochTimes: times, rotationTimes, lastEpochSeq: msg.seq };
+      });
+      if (!patched) return;
+      const targetFresh = this.peers().find((p) => p.att.id === msg.to);
+      if (!targetFresh || !targetFresh.att.pub || targetFresh.att.plain) return;
+      if (isNewRotation) {
+        this._lastRotationAt = Date.now();
+        this._lastRotationVersion = this.noteMembership();
+      }
+      this.send(targetFresh.ws, { type: "e2ee-epoch", from: fresh.id,
+        fromUid: fresh.uid, epoch: msg.epoch >>> 0, seq: msg.seq, iv, ct, rh,
+        level });
+      return;
+    }
+
+    if (msg.type === "e2ee-ack") {
+      // تأیید رسیدن کلید دوره به توزیع‌کننده؛ سرور فقط relay می‌کند تا
+      // توزیع‌کننده بسته‌ی گم‌شده را تا تأیید همه دوباره بفرستد.
+      const fresh = this.freshPeer(ws);
+      if (!fresh || !fresh.pub || fresh.plain) return;
+      if (typeof msg.to !== "string" || msg.to === fresh.id) return;
+      if (!Number.isInteger(msg.epoch) || msg.epoch < 0) return;
+      const target = this.peers().find((p) => p.att.id === msg.to);
+      if (!target || !target.att.pub || target.att.plain) return;
+      const times = this.rateOk(fresh, "ackTimes", 120, 60000);
+      if (!times) return;
+      if (!this.patchAttachment(ws, { ackTimes: times })) return;
+      const targetFresh = this.peers().find((p) => p.att.id === msg.to);
+      if (!targetFresh || !targetFresh.att.pub || targetFresh.att.plain) return;
+      const rh = typeof msg.rh === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(msg.rh) ? msg.rh : null;
+      const level = Number.isInteger(msg.level) && msg.level >= 0 &&
+        msg.level <= 100000 ? msg.level : 0;
+      this.send(targetFresh.ws, { type: "e2ee-ack", from: fresh.id,
+        fromUid: fresh.uid, epoch: msg.epoch >>> 0, rh, level });
+      return;
+    }
+
+    if (msg.type === "e2ee-request") {
+      const fresh = this.freshPeer(ws);
+      if (!fresh || !fresh.pub || fresh.plain) return;
+      const times = this.rateOk(fresh, "requestTimes", 2, 60000);
+      if (!times) return;
+      if (!this.patchAttachment(ws, { requestTimes: times })) return;
+      const now = Date.now();
+      const version = this.noteMembership();
+      // چرخش اجباری مکرر: برای هر نسخه‌ی عضویت فقط یک درخواست پخش می‌شود؛
+      // بازیابی بدون تغییر عضویت سقف کمتر و بودجه‌ی جدا دارد.
+      this._epochRequestTimes = this._epochRequestTimes
+        .filter((t) => now - t < 60000);
+      if (this._epochRequestTimes.length >= 6) return;
+      if (now - this._lastEpochRequestAt < 5000) return;
+      if (version === this._lastEpochRequestVersion &&
+          now - this._lastEpochRequestAt < 60000) return;
+      if (version === this._lastRotationVersion &&
+          this._lastEpochRequestVersion === version &&
+          now - this._lastRotationAt < 60000) return;
+      this._lastEpochRequestAt = now;
+      this._lastEpochRequestFrom = fresh.id;
+      this._lastEpochRequestVersion = version;
+      this._epochRequestTimes.push(now);
+      this.broadcast({ type: "e2ee-request", from: fresh.id }, fresh.id);
       return;
     }
 
     if (msg.type === "reaction") {
       if (!REACTIONS.includes(msg.emoji)) return;
-      const times = this.rateOk(att, "reactTimes", 30, 60000);
+      const fresh = this.freshPeer(ws);
+      if (!fresh) return;
+      const times = this.rateOk(fresh, "reactTimes", 30, 60000);
       if (!times) return;
-      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
-        { reactTimes: times }));
-      this.broadcast({ type: "reaction", from: att.id, name: att.name, emoji: msg.emoji });
+      if (!this.patchAttachment(ws, { reactTimes: times })) return;
+      this.broadcast({ type: "reaction", from: fresh.id, name: fresh.name,
+        emoji: msg.emoji });
       return;
     }
 
     if (msg.type === "hand") {
-      const handTimes = this.rateOk(att, "handTimes", 30, 60000);
-      if (!handTimes) return;
+      const fresh = this.freshPeer(ws);
+      if (!fresh) return;
+      const times = this.rateOk(fresh, "handTimes", 30, 60000);
+      if (!times) return;
       const up = !!msg.up;
-      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
-        { handUp: up, handTimes }));
-      this.broadcast({ type: "hand", from: att.id, name: att.name, up });
+      if (!this.patchAttachment(ws, { handUp: up, handTimes: times })) return;
+      this.broadcast({ type: "hand", from: fresh.id, name: fresh.name, up });
       return;
     }
 
     if (msg.type === "state") {
-      const stateTimes = this.rateOk(att, "stateTimes", 120, 60000);
-      if (!stateTimes) return;
-      const s = isPlainObject(msg.state) ? msg.state : {};
-      const state = {
-        micOn: !!s.micOn, camOn: !!s.camOn,
-        audioOnly: !!s.audioOnly, sharing: !!s.sharing,
-      };
-      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
-        { state, stateTimes }));
-      this.broadcast({ type: "peer-state", id: att.id, state }, att.id);
-      return;
-    }
-
-    if (msg.type === "set-password") {
-      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
-      if (!hostTimes) return;
-      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
-      const res = await this.setRoomPassword(
-        typeof msg.password === "string" ? msg.password : "");
-      if (!res.ok) { this.send(ws, { type: "password-too-short" }); return; }
-      const settings = await this.saveSettings(
-        sanitizeSettings({ hasPassword: res.hasPassword }, await this.getSettings()));
-      // منتظرها با رمز قبلی/بدون رمز آمده‌اند؛ صف پاک می‌شود تا دوباره وارد شوند.
-      this.closePendingHostLeft("password-changed");
-      await this.notifyHostQueue();
-      this.broadcast({ type: "room-settings", settings });
-      return;
-    }
-
-    // تأیید/رد میزبان برای صف انتظار اتاق رمزنگاری‌شده
-    if (msg.type === "approve" || msg.type === "reject") {
-      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
-      if (!hostTimes) return;
-      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
-      const target = this.pendingList().find((p) => p.att.id === msg.id);
-      if (!target) { await this.notifyHostQueue(); return; }
-      if (msg.type === "reject") {
-        this._closedHandled.add(target.att.id);
-        await this.recordRejectCooldown(target.att.src,
-          target.att.e2eePub ? target.att.e2eePub.x + "." + target.att.e2eePub.y : null);
-        this.send(target.ws, { type: "rejected" });
-        try { target.ws.close(4003, "rejected"); } catch (e) {}
-        await this.notifyHostQueue();
-        return;
-      }
-      // بازبینی هنگام تأیید: مهلت، ظرفیت، قفل، سقف مصرف و ممنوعیت.
-      const settings = await this.getSettings();
-      const usageOk = !(await this.usageCapExceeded());
-      const banned = await this.bannedSets();
-      const targetPubKey = target.att.e2eePub
-        ? target.att.e2eePub.x + "." + target.att.e2eePub.y : null;
-      const now = Date.now();
-      if (target.att.deadline && target.att.deadline <= now) {
-        this._closedHandled.add(target.att.id);
-        this.send(target.ws, { type: "approval-timeout" });
-        try { target.ws.close(1013, "approval timeout"); } catch (e) {}
-        await this.notifyHostQueue();
-        return;
-      }
-      if ((targetPubKey && banned.pubs.has(targetPubKey)) ||
-          (target.att.src && banned.srcs.has(target.att.src))) {
-        this._closedHandled.add(target.att.id);
-        this.send(target.ws, { type: "banned" });
-        try { target.ws.close(4001, "banned"); } catch (e) {}
-        await this.notifyHostQueue();
-        return;
-      }
-      const blockedReason = this.peers().length >= settings.maxPeers ? "full"
-        : settings.locked ? "locked"
-        : !usageOk ? "usage-cap" : null;
-      if (blockedReason) {
-        // منتظر در صف می‌ماند تا میزبان بعد از رفع مانع دوباره تأیید کند.
-        this.send(ws, { type: "approve-blocked", reason: blockedReason });
-        await this.notifyHostQueue();
-        return;
-      }
-      // ثبت نهایی بدون await بین بازبینی و serialize (قفل اتاق هم برقرار است).
-      const approved = Object.assign({}, target.att, {
-        pending: false, token: crypto.randomUUID(),
-        tokenExp: now + TOKEN_TTL_MS, joinedAt: now, lastAccrue: now, deadline: 0,
-      });
-      target.ws.serializeAttachment(approved);
-      let resumeToken = null;
-      if (approved.e2eePub) resumeToken = await this.issueResumeToken(approved.e2eePub, approved.e2eePlain);
-      await this.sendWelcome(target.ws, approved, settings, resumeToken);
-      await this.notifyHostQueue();
-      return;
-    }
-
-    // رساندن کلید دوره: سرور فقط بسته‌ی رمز را به گیرنده می‌رساند و کلید را ندارد.
-    if (msg.type === "e2ee-epoch") {
-      if (typeof msg.to !== "string" || !Number.isInteger(msg.epoch) ||
-          !Number.isInteger(msg.seq) || msg.seq < 1 || msg.seq > 2147483647 ||
-          typeof msg.iv !== "string" || msg.iv.length > 32 ||
-          typeof msg.ct !== "string" || msg.ct.length > 256 ||
-          !/^[A-Za-z0-9_-]+$/.test(msg.iv) || !/^[A-Za-z0-9_-]+$/.test(msg.ct)) return;
-      const epochSettings = await this.getSettings();
-      if (!epochSettings.e2ee || att.e2eePlain || !att.e2eeCapable) return;
-      const times = this.rateOk(att, "epochTimes", 120, 60000);
+      const fresh = this.freshPeer(ws);
+      if (!fresh) return;
+      const times = this.rateOk(fresh, "stateTimes", 30, 60000);
       if (!times) return;
-      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
-        { epochTimes: times }));
-      const target = this.peers().find((p) => p.att.id === msg.to);
-      if (target && !target.att.e2eePlain && target.att.e2eeCapable) {
-        this.send(target.ws, { type: "e2ee-epoch", from: att.id,
-          epoch: msg.epoch >>> 0, seq: msg.seq, iv: msg.iv, ct: msg.ct });
-      }
+      const s = msg.state || {};
+      const plain = !!s.plain || !fresh.pub;
+      const state = {
+        micOn: !fresh.chatOnly && !!s.micOn,
+        camOn: !fresh.chatOnly && !!s.camOn,
+        audioOnly: !!s.audioOnly,
+        sharing: !fresh.chatOnly && !!s.sharing,
+        e2ee: !plain && !!s.e2ee, plain,
+        chatOnly: !!fresh.chatOnly,
+      };
+      const patched = this.patchAttachment(ws,
+        { state, plain, stateTimes: times });
+      if (!patched) return;
+      if (!!fresh.plain !== plain) this.noteMembership();
+      this.broadcast({ type: "peer-state", id: fresh.id, state, plain,
+        pub: patched.pub || null }, fresh.id);
       return;
     }
 
-    // «بدون رمزنگاری» فقط هنگام ورود (یا در صف تأیید) پذیرفته می‌شود؛
-    // عضو تأییدشده وسط تماس نمی‌تواند بی‌صدا به باز برگردد، باید دوباره وارد شود.
-    if (msg.type === "e2ee-plain") {
-      if (!att.e2eePlain) this.send(ws, { type: "plain-rejected" });
-      return;
-    }
-
-    // کنترل‌های میزبان: غیرمیزبان نه در رابط می‌بیند، نه سرور قبول می‌کند.
     if (msg.type === "settings" || msg.type === "lock") {
-      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
-      if (!hostTimes) return;
-      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
-      const patch = msg.type === "lock" ? { locked: !!msg.locked }
-        : (isPlainObject(msg.settings) ? msg.settings : {});
-      const before = await this.getSettings();
-      // رمزنگاری سرتاسری هنگام ساخته‌شدن اتاق قفل می‌شود و وسط تماس عوض نمی‌شود.
-      const settings = await this.saveSettings(
-        sanitizeSettings(Object.assign({}, patch,
-          { e2ee: before.e2ee, hasPassword: before.hasPassword }), before));
-      // عمومی به خصوصی: منتظرها صف می‌شوند و کلید دوره با پیام تنظیمات می‌چرخد
-      // (چرخش را مرورگر میزبان با دیدن تغییر انجام می‌دهد).
+      att = this.hostRate(ws, att); if (!att) return;
+      const patch = msg.type === "lock" ? { locked: !!msg.locked } : msg.settings;
+      const current = await this.getSettings();
+      const merged = sanitizeSettings(patch, current);
+      merged.hasPassword = !!(current.hasPassword ||
+        (await this.ctx.storage.get("pwHash")));
+      const fresh = this.freshPeer(ws);
+      if (!fresh || !this.canControl(fresh)) {
+        this.send(ws, { type: "forbidden" });
+        return;
+      }
+      const settings = await this.saveSettings(merged);
       this.broadcast({ type: "room-settings", settings });
       this.broadcast({ type: "room-locked", locked: settings.locked });
       return;
     }
 
+    if (msg.type === "set-password") {
+      att = this.hostRate(ws, att); if (!att) return;
+      if (typeof msg.password !== "string") {
+        this.send(ws, { type: "password-too-short" });
+        return;
+      }
+      const res = await this.setRoomPassword(msg.password);
+      if (!res.ok) { this.send(ws, { type: res.error || "password-too-short" }); return; }
+      const current = await this.getSettings();
+      current.hasPassword = res.hasPassword;
+      const settings = await this.saveSettings(current);
+      this.broadcast({ type: "room-settings", settings });
+      this.send(ws, { type: "password-set", hasPassword: res.hasPassword });
+      if (res.hasPassword) {
+        const ownerUid = await this.ctx.storage.get("ownerUid");
+        for (const p of this.peers()) {
+          const isOwner = ownerUid && String(p.att.uid) === String(ownerUid);
+          if (!isOwner && !this.isAdminUid(p.att.uid)) {
+            await this.evictPeer(p.ws, p.att, "password-changed", 4004);
+          }
+        }
+      }
+      return;
+    }
+
     if (msg.type === "transfer-host") {
-      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
-      if (!hostTimes) return;
+      att = this.hostRate(ws, att); if (!att) return;
       if (typeof msg.id !== "string" || msg.id === att.id) return;
       const target = this.peers().find((p) => p.att.id === msg.id);
-      if (!target) return;
-      ws.serializeAttachment(Object.assign({}, att, { host: false, hostTimes }));
-      target.ws.serializeAttachment(Object.assign({}, target.att, { host: true }));
+      if (!target || !this.hostEligible(target.att)) {
+        this.send(ws, { type: "forbidden" });
+        return;
+      }
+      // جابه‌جایی host در یک بخش هم‌زمان و با patch محدود انجام می‌شود تا
+      // پیام هم‌زمان دیگری دو host نسازد یا host قبلی را زنده نکند.
+      for (const p of this.peers()) {
+        if (p.att.host && p.att.id !== target.att.id) {
+          this.patchAttachment(p.ws, { host: false });
+        }
+      }
+      const patchedTarget = this.patchAttachment(target.ws, (fresh) =>
+        this.hostEligible(fresh) ? { host: true } : null);
+      if (!patchedTarget) { this.send(ws, { type: "forbidden" }); return; }
+      this.noteMembership();
       await this.ctx.storage.put("hostId", target.att.id);
-      this.broadcast({ type: "host-changed", hostId: target.att.id, name: target.att.name });
-      await this.notifyHostQueue();
-      await this.sendUsageToHost();
+      this.broadcast({ type: "host-changed", hostId: target.att.id,
+        name: patchedTarget.name });
       return;
     }
 
     if (msg.type === "kick") {
-      if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
-      if (!hostTimes) return;
-      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
+      att = this.hostRate(ws, att); if (!att) return;
       if (typeof msg.id !== "string" || msg.id === att.id) return;
-      const target = this.peers().find((p) => p.att.id === msg.id) ||
-                     this.pendingList().find((p) => p.att.id === msg.id);
-      if (!target) return;
-      const wasPending = !!target.att.pending;
-      const targetAtt = target.att;
-      // پیش از هر await: نفر از حاضرها حذف و توکنش باطل می‌شود تا پیام/API
-      // هم‌زمانش دیگر اثری نداشته باشد.
-      this._closedHandled.add(msg.id);
-      target.ws.serializeAttachment(Object.assign({}, targetAtt,
-        { token: null, tokenExp: 0 }));
-      const closePromise = this.closeSfuTracks(targetAtt);
-      if (this.ctx.waitUntil) this.ctx.waitUntil(closePromise);
-      else await closePromise;
-      // اخراج یعنی لغو تأیید و ممنوعیت همان کلید/منبع تا پایان عمر اتاق؛
-      // بازگشت خودکار با کلید قبلی یا همان منبع ممکن نیست.
-      const pubKey = targetAtt.e2eePub
-        ? targetAtt.e2eePub.x + "." + targetAtt.e2eePub.y : null;
-      if (pubKey) {
-        const pubs = ((await this.ctx.storage.get("approvedPubs")) || [])
-          .filter((k) => k !== pubKey);
-        await this.ctx.storage.put("approvedPubs", pubs);
-        const hashes = (await this.ctx.storage.get("resumeHashes")) || {};
-        delete hashes[pubKey];
-        await this.ctx.storage.put("resumeHashes", hashes);
-        const plainMap = (await this.ctx.storage.get("approvedPlain")) || {};
-        delete plainMap[pubKey];
-        await this.ctx.storage.put("approvedPlain", plainMap);
+      const target0 = this.peers().find((p) => p.att.id === msg.id);
+      if (!target0) return;
+      const ownerUid = await this.ctx.storage.get("ownerUid");
+      if (ownerUid && String(target0.att.uid) === String(ownerUid)) return;
+      let bans = (await this.ctx.storage.get("bans")) || [];
+      const sender = this.freshPeer(ws);
+      const target = this.peers().find((p) => p.att.id === msg.id);
+      if (!sender || !this.canControl(sender) || !target) {
+        this.send(ws, { type: "forbidden" });
+        return;
       }
-      const banned = await this.bannedSets();
-      if (pubKey) banned.pubs.add(pubKey);
-      if (targetAtt.src) banned.srcs.add(targetAtt.src);
-      await this.ctx.storage.put("banned", {
-        pubs: [...banned.pubs].slice(-64), srcs: [...banned.srcs].slice(-64),
-      });
-      this._leftBroadcast.add(msg.id);
-      this.send(target.ws, { type: "kicked" });
-      try { target.ws.close(4001, "kicked"); } catch (e) {}
-      if (wasPending) await this.notifyHostQueue();
-      else this.broadcast({ type: "peer-left", id: msg.id }, msg.id);
+      if (target.att.uid &&
+          !bans.some((b) => String(b.uid) === String(target.att.uid))) {
+        bans = bans.concat([{ uid: String(target.att.uid), name: target.att.name }]).slice(-100);
+        await this.ctx.storage.put("bans", bans);
+      }
+      const victims = target.att.uid
+        ? this.peers().filter((p) => String(p.att.uid) === String(target.att.uid))
+        : [target];
+      for (const v of victims) {
+        await this.evictPeer(v.ws, v.att, "kicked", 4001);
+      }
+      this.send(ws, { type: "bans", bans });
+      return;
+    }
+
+    if (msg.type === "unban") {
+      att = this.hostRate(ws, att); if (!att) return;
+      const uid = String(msg.uid || "");
+      let bans = (await this.ctx.storage.get("bans")) || [];
+      const sender = this.freshPeer(ws);
+      if (!sender || !this.canControl(sender)) {
+        this.send(ws, { type: "forbidden" });
+        return;
+      }
+      bans = bans.filter((b) => String(b.uid) !== uid);
+      await this.ctx.storage.put("bans", bans);
+      this.send(ws, { type: "bans", bans });
       return;
     }
   }
 
   async webSocketClose(ws) {
-    return this.withLock(() => this.handleClose(ws));
+    return this.withLock(() => this._webSocketCloseInner(ws), { bypassCap: true });
   }
-
-  async handleClose(ws) {
+  async _webSocketCloseInner(ws) {
     const att = ws.deserializeAttachment();
     if (!att) return;
-    // close و error هر دو می‌آیند؛ فقط اولی اثر دارد.
-    if (this._closedHandled.has(att.id)) return;
-    this._closedHandled.add(att.id);
-    if (this._closedHandled.size > 512) {
-      for (const old of [...this._closedHandled].slice(0, 256)) {
-        this._closedHandled.delete(old);
-        this._leftBroadcast.delete(old);
-      }
-    }
-    if (att.name === null) { await this.scheduleAlarm(); return; }
-    if (att.pending) {
-      await this.notifyHostQueue();
-      await this.scheduleAlarm();
+    if (att.name === null) {
+      this.patchAttachment(ws, { gone: true });
+      this.forgetSocketRates(att.id);
+      await this.scheduleNextAlarm();
       return;
     }
-    if (att.lastAccrue) {
-      await this.accrue(Math.max(0, (Date.now() - att.lastAccrue) / 60000));
-    }
-    // قطع رسانه‌ی SFU این نفر روی هر خروج عادی هم انجام می‌شود (نه فقط اخراج).
-    const closePromise = this.closeSfuTracks(att);
-    if (this.ctx.waitUntil) this.ctx.waitUntil(closePromise);
-    else await closePromise;
-    const remaining = this.peers(); // سوکت بسته‌شده از حاضرها حذف شده است
-    if (!this._leftBroadcast.has(att.id)) {
-      this._leftBroadcast.add(att.id);
-      this.broadcast({ type: "peer-left", id: att.id }, att.id);
-    }
-    if (remaining.length === 0) {
-      // کسی نمانده: منتظرها میزبان نمی‌شوند. قفل/رمز/ممنوعیت تا پایان پنجره‌ی
-      // TTL اتاق خالی نگه داشته می‌شود و پاک‌سازی در alarm پس از TTL انجام می‌شود.
-      this.closePendingHostLeft();
-      if (!(await this.ctx.storage.get("emptySince"))) {
-        await this.ctx.storage.put("emptySince", Date.now());
-      }
-      await this.scheduleAlarm();
-      return;
-    }
-    await this.ensureHost(); // میزبان رفته باشد قدیمی‌ترین حاضر میزبان می‌شود
-    await this.scheduleAlarm();
+    const claimed = this.claimUsage(ws, Date.now());
+    const gone = this.markGone(ws);
+    if (!gone) return; // evict قبلاً peer-left را فرستاده است
+    await this.queueClosingForPeer(gone);
+    if (claimed > 0) await this.accrueUnits(claimed);
+    this.forgetSocketRates(gone.id);
+    await this.afterPeerGone(gone);
+    this.scheduleSfuClose();
   }
 
   async webSocketError(ws) {
@@ -1595,125 +3308,458 @@ export class CallRoom {
 
 async function apiAuth(env, room, id, token, action, extra) {
   const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-  const res = await stub.fetch("https://room/api-auth", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(Object.assign({ id, token, action }, extra || {})),
-  });
+  let res;
+  try {
+    res = await doFetch(env, stub, "https://room/api-auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ id, token, action }, extra || {},
+        { _deadline: Date.now() + doTimeoutMs(env) })),
+    });
+  } catch (e) { return { ok: false, status: 503, data: { error: "do-timeout" } }; }
   let data = null;
   try { data = await res.json(); } catch (e) {}
   return { ok: res.ok && data && data.ok, status: res.status, data: data || {} };
 }
 
-// failClosed: مسیرهای API با خطای شمارنده بسته می‌شوند؛ محدودیت ورود
-// پیش‌فرض باز است تا خطای گذرا ورود عادی را نشکند.
-async function rateLimit(env, key, limit, windowMs, failClosed) {
+async function rateLimit(env, key, limit, windowMs) {
   try {
     const stub = env.ROOMS.get(env.ROOMS.idFromName("__ratelimit__"));
-    const res = await stub.fetch("https://internal/rate", {
+    const res = await doFetch(env, stub, "https://internal/rate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, limit, windowMs }),
+      body: JSON.stringify({ key, limit, windowMs,
+        _deadline: Date.now() + doTimeoutMs(env) }),
     });
-    if (!res || !res.ok) return !failClosed;
+    if (!res.ok) return false;
     const data = await res.json();
     return !!data.ok;
-  } catch (e) { return !failClosed; }
+  } catch (e) { return false; } // fail-closed: خطا یعنی رد، نه اجازه‌ی نامحدود
 }
 
-async function sfuCall(env, path, method, body) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10000);
-  try {
-    const res = await fetch(SFU_BASE + "/apps/" + env.SFU_APP_ID + path, {
-      method,
-      signal: ctrl.signal,
-      headers: {
-        Authorization: "Bearer " + env.SFU_APP_SECRET,
-        "Content-Type": "application/json",
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* پاسخ خالی */ }
-    // خطای ۵xx بالادست (مثلاً SDP خراب که SFU با ۵۰۰ رد می‌کند) خطای داخلی
-    // این Worker نیست؛ ۵۰۲ برمی‌گردانیم تا کلاینت/تست آن‌ها را قاطی نکنند.
-    if (res.status >= 500) return { status: 502, data: data || { error: "sfu-error" } };
-    return { status: res.status, data };
-  } catch (e) {
-    return { status: 502, data: { error: "sfu-unreachable" } };
-  } finally {
-    clearTimeout(timer);
+async function sfuCall(env, path, method, body, timeoutOverrideMs) {
+  const timeoutMs = Math.min(Math.max(
+    Number(timeoutOverrideMs) || Number(env.SFU_TIMEOUT_MS) || 10000, 10), 30000);
+  const res = await fetchWithTimeout(SFU_BASE + "/apps/" + env.SFU_APP_ID + path, {
+    method,
+    headers: {
+      Authorization: "Bearer " + env.SFU_APP_SECRET,
+      "Content-Type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, timeoutMs);
+  if (!res) return { status: 502, data: null, error: "sfu-timeout" };
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* پاسخ خالی */ }
+  if (data !== null && !isPlainObject(data)) data = null;
+  return { status: res.status, data };
+}
+// session یتیمی که ثبتش در اتاق شکست خورده: trackهایش inspect و force-close
+// می‌شوند تا session بی‌صاحب روی SFU نماند.
+async function closeOrphanSfuSession(env, sessionId) {
+  const got = await sfuCall(env, "/sessions/" + sessionId, "GET", undefined, 3000);
+  if (got.status < 300 && got.data && Array.isArray(got.data.tracks)) {
+    const mids = got.data.tracks
+      .filter((t) => t && t.status !== "inactive" && t.mid !== undefined)
+      .map((t) => String(t.mid));
+    if (mids.length) {
+      await sfuCall(env, "/sessions/" + sessionId + "/tracks/close", "PUT",
+        { tracks: mids.map((mid) => ({ mid })), force: true }, 3000);
+    }
   }
 }
 
-// سقف مصرف در API هم بسته است: خطای خواندن شمارنده یعنی «نمی‌توان تأیید کرد».
-async function usageCapReached(env) {
-  try {
-    const stub = env.ROOMS.get(env.ROOMS.idFromName("__usage__"));
-    const res = await stub.fetch("https://internal/usage-get");
-    if (!res || !res.ok) return true;
-    const data = await res.json();
-    return (Number(data.minutes) || 0) >= USAGE_CAP_MINUTES;
-  } catch (e) { return true; }
+async function handleAuth(request, env, url) {
+  // Origin ناهم‌خوان در poll/me هم رد می‌شود، نه فقط POSTها.
+  if (!originOk(request, url, env)) {
+    return json({ error: "bad-origin" }, 403);
+  }
+  if (url.pathname === "/api/auth/start" && request.method === "POST") {
+    const ip = await ipHash(request);
+    if (!preAuthRate("authstart-ip:" + ip, 120, 600000) ||
+        !(await rateLimit(env, "authstart:" + ip, 120, 600000))) {
+      return json({ error: "rate-limited" }, 429);
+    }
+    if (!env.BOT_USERNAME || !env.AUTH_SECRET) return json({ error: "auth-not-configured" }, 503);
+    const code = b64urlEncode(crypto.getRandomValues(new Uint8Array(18)));
+    const r = await authCall(env, "/auth/nonce-create", { code });
+    if (!r.ok) {
+      return json({ error: r.status === 429 ? "rate-limited" : "auth" },
+        r.status === 429 ? 429 : 503);
+    }
+    return json({ code, botUsername: env.BOT_USERNAME });
+  }
+  if (url.pathname === "/api/auth/poll" && request.method === "GET") {
+    const code = url.searchParams.get("code") || "";
+    if (!/^[A-Za-z0-9_-]{16,48}$/.test(code)) return json({ error: "bad-code" }, 400);
+    if (!env.AUTH_SECRET) return json({ error: "auth-not-configured" }, 503);
+    // اول سطل IP درون‌حافظه‌ای و DO، بعد کلید دلخواه code؛ سیل codeهای
+    // تصادفی پیش از چک IP رکورد storage نمی‌سازد.
+    const ip = await ipHash(request);
+    if (!preAuthRate("poll-ip:" + ip, 1200, 60000) ||
+        !preAuthRate("poll-code:" + code, 90, 60000) ||
+        !(await rateLimit(env, "pollip:" + ip, 600, 60000)) ||
+        !(await rateLimit(env, "pollcode:" + code, 90, 60000))) {
+      return json({ error: "rate-limited" }, 429);
+    }
+    const r = await authCall(env, "/auth/nonce-claim", { code });
+    if (r.status === 404) return json({ error: "unknown" }, 404);
+    if (r.status === 410) return json({ error: "expired" }, 410);
+    if (!r.ok) return json({ error: "auth" }, 503);
+    if (r.data.status === "rejected") return json({ status: "rejected" });
+    if (r.data.status !== "approved" || !r.data.user) {
+      return json({ status: "pending" });
+    }
+    const user = r.data.user;
+    const cookie = await makeSessionCookie(env, user);
+    return new Response(JSON.stringify({
+      status: "approved",
+      user: { uid: String(user.id), name: user.name || "", username: user.username || "" },
+    }), { headers: withSec({ "Content-Type": "application/json",
+      "Cache-Control": "no-store", "Set-Cookie": cookie }) });
+  }
+  if (url.pathname === "/api/me" && request.method === "GET") {
+    // سطل هش کوکی/IP پیش از getSession است؛ بعد سقف سراسری DO با IP اول.
+    const ip = await ipHash(request);
+    const cookieKey = await cookieBucketKey(request);
+    if (!preAuthRate("me-ip:" + ip, 2400, 60000) ||
+        !preAuthRate("me-cookie:" + cookieKey, 60, 60000) ||
+        !(await rateLimit(env, "meip:" + ip, 1200, 60000)) ||
+        !(await rateLimit(env, "me:" + cookieKey, 60, 60000))) {
+      return json({ error: "rate-limited" }, 429);
+    }
+    const detailed = await getSessionDetailed(request, env);
+    if (!detailed.session) {
+      return json({ error: detailed.transient ? "auth-unavailable" : "unauthorized" },
+        detailed.transient ? 503 : 401);
+    }
+    return json({ user: detailed.session });
+  }
+  if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: withSec({ "Content-Type": "application/json", "Cache-Control": "no-store",
+        "Set-Cookie": SESSION_COOKIE +
+          "=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" }),
+    });
+  }
+  return json({ error: "not-found" }, 404);
+}
+
+async function notifyAdminApproval(env, user, queue) {
+  if (!env.ADMIN_TELEGRAM_ID) return;
+  const label = (user.name || "بدون نام") +
+    (user.username ? " (@" + user.username + ")" : "") + " — " + user.id;
+  await tgApi(env, "sendMessage", {
+    chat_id: env.ADMIN_TELEGRAM_ID,
+    text: "درخواست ورود به خراس:\n" + label,
+    reply_markup: { inline_keyboard: [[
+      { text: "✅ تأیید", callback_data: "appr:" + user.id },
+      { text: "❌ رد", callback_data: "rej:" + user.id },
+    ]] },
+  }, queue, 0); // مهم‌ترین پیام صف بدون توکن: درخواست تأیید مدیر
+}
+
+async function handleTelegramWebhook(request, env) {
+  if (request.method !== "POST") return new Response("ok");
+  const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+  if (!env.WEBHOOK_SECRET || !timingSafeEqual(secret, env.WEBHOOK_SECRET)) {
+    return new Response("forbidden", { status: 403 });
+  }
+  const parsedUpdate = await readJsonBody(request, MAX_WEBHOOK_BODY_BYTES);
+  if (!parsedUpdate.ok && parsedUpdate.status === 413) {
+    return new Response("too large", { status: 413 });
+  }
+  // JSON نامعتبر: ok برمی‌گردد تا تلگرام بی‌نهایت retry نکند.
+  if (!parsedUpdate.ok) return new Response("ok");
+  const update = parsedUpdate.body;
+  // dedup روی update_id با lease: تمام‌شده duplicate است، در حال پردازش
+  // retry می‌گیرد و پردازش مرده بعد از lease قابل بازیابی است.
+  let claimedUpdateId = null;
+  if (Number.isInteger(update.update_id)) {
+    const seen = await authCall(env, "/auth/update-claim",
+      { updateId: update.update_id });
+    if (!seen.ok) return new Response("retry", { status: 503 });
+    if (seen.data.duplicate) return new Response("ok");
+    if (seen.data.inProgress) return new Response("retry", { status: 503 });
+    claimedUpdateId = update.update_id;
+  }
+  const queue = [];
+  const done = async () => {
+    if (claimedUpdateId !== null) {
+      await authCall(env, "/auth/update-complete",
+        { updateId: claimedUpdateId }).catch(() => null);
+    }
+    if (!queue.length) return new Response("ok");
+    const best = queue.slice().sort((a, b) => a.priority - b.priority)[0];
+    return new Response(JSON.stringify(best.action),
+      { headers: { "Content-Type": "application/json" } });
+  };
+  const retry = async () => {
+    if (claimedUpdateId !== null) {
+      await authCall(env, "/auth/update-release",
+        { updateId: claimedUpdateId }).catch(() => null);
+    }
+    return new Response("retry", { status: 503 });
+  };
+  const adminId = String(env.ADMIN_TELEGRAM_ID || "");
+  const appUrl = String(env.APP_URL || "").replace(/\/$/, "");
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const fromId = String((cq.from && cq.from.id) || "");
+    const cqChat = cq.message && cq.message.chat;
+    const cqPrivate = !cqChat || cqChat.type === "private" ||
+      String(cqChat.id) === adminId;
+    if (!adminId || fromId !== adminId || !cqPrivate) {
+      await tgApi(env, "answerCallbackQuery",
+        { callback_query_id: cq.id, text: "فقط مدیر می‌تواند تأیید کند." }, queue, 2);
+      return done();
+    }
+    const m = /^(appr|rej):(\d+)$/.exec(String(cq.data || ""));
+    if (m) {
+      const status = m[1] === "appr" ? "approved" : "rejected";
+      const r = await authCall(env, "/auth/user-set-status", { uid: m[2], status });
+      if (!r.ok && r.transient) return retry();
+      const user = r.data.user || { id: m[2], name: "" };
+      if (cq.message) {
+        await tgApi(env, "editMessageText", {
+          chat_id: cq.message.chat.id, message_id: cq.message.message_id,
+          text: (status === "approved" ? "✅ تأیید شد: " : "❌ رد شد: ") +
+            (user.name || user.id) + " — " + user.id,
+        }, queue, 0); // تأیید مدیر مهم‌ترین اکشن صف است
+      }
+      await tgApi(env, "sendMessage", { chat_id: m[2],
+        text: status === "approved"
+          ? "دسترسی‌ات به خراس تأیید شد ✅ حالا به صفحه‌ی وب برگرد."
+          : "درخواست ورودت به خراس رد شد." }, queue, 1);
+      await tgApi(env, "answerCallbackQuery", { callback_query_id: cq.id,
+        text: status === "approved" ? "تأیید شد ✅" : "رد شد ❌" }, queue, 2);
+    }
+    return done();
+  }
+
+  const msg = update.message;
+  if (!msg || !msg.from || typeof msg.text !== "string") return done();
+  const from = msg.from;
+  const uid = String(from.id);
+  const isAdmin = !!adminId && uid === adminId;
+  const text = msg.text.trim();
+  const isPrivate = !msg.chat || msg.chat.type === "private" ||
+    String(msg.chat.id) === uid;
+  const reply = (t, extra, priority) => tgApi(env, "sendMessage",
+    Object.assign({ chat_id: msg.chat.id, text: t }, extra || {}), queue,
+    priority === undefined ? 1 : priority);
+
+  const startMatch = /^\/start(?:@([A-Za-z0-9_]+))?(?:\s+login_([A-Za-z0-9_-]{16,48}))?$/.exec(text);
+  if (startMatch) {
+    if (startMatch[1] && (!env.BOT_USERNAME ||
+        startMatch[1].toLowerCase() !== String(env.BOT_USERNAME).toLowerCase())) {
+      return done(); // دستور برای ربات دیگری است
+    }
+    // کد ورود فقط در چت خصوصی ربات bind می‌شود؛ در گروه نه bind، نه پاسخ.
+    if (startMatch[2] && !isPrivate) return done();
+    // rate limit پیش از پاسخ، حتی برای کاربر تأییدنشده؛ per-uid.
+    if (!(await rateLimit(env, "tgstart:" + uid, 10, 600000))) return done();
+    const up = await authCall(env, "/auth/user-upsert", {
+      user: { id: uid, name: tgName(from), username: from.username || "" },
+      forceStatus: isAdmin ? "approved" : undefined,
+    });
+    if (!up.ok && up.transient) return retry();
+    if (!up.ok && up.data.error === "pending-cap") {
+      await reply("ظرفیت درخواست‌های در انتظار پر است؛ کمی بعد دوباره تلاش کن.");
+      return done();
+    }
+    const user = up.data.user;
+    const code = startMatch[2];
+    let bindOk = true;
+    if (code) {
+      const bind = await authCall(env, "/auth/nonce-bind", {
+        code, uid,
+        status: user && user.status === "approved" ? "approved" : "pending",
+      });
+      if (!bind.ok && bind.transient) return retry();
+      bindOk = bind.ok;
+    }
+    if (code && !bindOk) {
+      await reply("این لینک ورود قبلاً استفاده شده یا منقضی است؛ از صفحه‌ی وب دوباره تلاش کن.",
+        undefined, 1);
+    } else if (user && user.status === "approved") {
+      await reply("سلام " + (user.name || "") + " 👋 ورودت تأیید شد؛ به صفحه‌ی وب برگرد.",
+        appUrl ? { reply_markup: { inline_keyboard: [[
+          { text: "ورود به خراس", url: appUrl }]] } } : undefined, 0);
+    } else if (user && user.status === "rejected") {
+      await reply("دسترسی‌ات به خراس فعال نیست.", undefined, 1);
+    } else {
+      if (up.data.isNew || code) await notifyAdminApproval(env, user, queue);
+      await reply("درخواستت برای مدیر فرستاده شد؛ بعد از تأیید، همین صفحه‌ی وب خودکار وارد می‌شود.",
+        undefined, 1);
+    }
+    return done();
+  }
+
+  // دستور /khras [اسم دلخواه]: لینک اتاق تازه در همان چت. فقط کاربر
+  // تأییدشده/مدیر؛ مدل بدون توکن حفظ می‌شود (همین یک پیام، اولویت با آن).
+  // لینک مدل فعلی است: فقط ?room=CODE، بدون #k=.
+  const khrasMatch = /^\/khras(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]+))?$/.exec(text);
+  if (khrasMatch) {
+    if (khrasMatch[1] && env.BOT_USERNAME &&
+        khrasMatch[1].toLowerCase() !== String(env.BOT_USERNAME).toLowerCase()) {
+      return done(); // دستور برای ربات دیگری در گروه است؛ سکوت
+    }
+    if (khrasMatch[1] && !env.BOT_USERNAME) return done();
+    // rate limit پیش از پاسخ، حتی برای تأییدنشده؛ per-uid اصلی است و سقف
+    // چت فقط پشتوانه‌ی شل تا یک نفر در گروه راه بقیه را نبندد.
+    if (!(await rateLimit(env, "khras:" + uid, 5, 600000)) ||
+        !(await rateLimit(env, "khraschat:" + String(msg.chat.id), 60, 600000))) {
+      return done();
+    }
+    const ur = await authCall(env, "/auth/user-get", { uid });
+    if (!ur.ok && ur.transient) return retry();
+    const user = ur.data && ur.data.user;
+    if (!isAdmin && (!user || user.status !== "approved")) {
+      await reply("برای ساخت اتاق اول باید دسترسی‌ات تأیید شود؛ /start را بزن.");
+      return done();
+    }
+    if (!appUrl) {
+      await reply("نشانی خراس تنظیم نشده است.");
+      return done();
+    }
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const rnd = new Uint32Array(12);
+    crypto.getRandomValues(rnd);
+    let code = "";
+    for (let i = 0; i < 12; i++) code += chars[rnd[i] % chars.length];
+    const link = appUrl + "/?room=" + code;
+    const roomName = cleanName(khrasMatch[2] || "", 40);
+    await reply((roomName ? "اتاق «" + roomName + "» آماده است 🎥\n" : "اتاق خراس آماده است 🎥\n") +
+      link + "\nکد اتاق: " + code,
+      { reply_markup: { inline_keyboard: [[
+        { text: "ورود به اتاق", url: link }]] } }, 0);
+    return done();
+  }
+
+  // دستورهای مدیر فقط در چت خصوصی؛ در گروه ساکت نادیده گرفته می‌شوند.
+  if (isAdmin && isPrivate) {
+    let m;
+    if ((m = /^\/users(?:\s+(\d+))?$/.exec(text))) {
+      const page = Math.min(Math.max(Number(m[1]) || 1, 1), 10000);
+      const pageSize = 30;
+      const r = await authCall(env, "/auth/users-list",
+        { offset: (page - 1) * pageSize, limit: pageSize });
+      if (!r.ok && r.transient) return retry();
+      const users = r.data.users || [];
+      const total = r.data.total || users.length;
+      const pages = Math.max(page, Math.ceil(total / pageSize));
+      const lines = users.map((u) =>
+        ((u.status === "approved" ? "✅" : u.status === "rejected" ? "❌" : "⏳") +
+        " " + (u.name || "-") + (u.username ? " @" + u.username : "") + " — " + u.id)
+          .slice(0, 120));
+      let textOut = "کاربران — صفحه‌ی " + page + " از " + pages +
+        (r.data.hasMore ? "+" : "") + " (" + total +
+        (r.data.totalExact ? "" : "+") + " نفر)";
+      for (const line of lines) {
+        if (textOut.length + line.length + 1 > 3500) break;
+        textOut += "\n" + line;
+      }
+      if (r.data.hasMore) textOut += "\nصفحه‌ی بعد: /users " + (page + 1);
+      await reply(users.length ? textOut : "کاربری در این صفحه ثبت نشده.");
+      return done();
+    }
+    if ((m = /^\/approve\s+(\d+)$/.exec(text))) {
+      const r = await authCall(env, "/auth/user-set-status",
+        { uid: m[1], status: "approved" });
+      if (!r.ok && r.transient) return retry();
+      await reply("✅ تأیید شد: " + m[1], undefined, 0);
+      await tgApi(env, "sendMessage", { chat_id: m[1],
+        text: "دسترسی‌ات به خراس تأیید شد ✅" }, queue, 1);
+      return done();
+    }
+    if ((m = /^\/revoke\s+(\d+)$/.exec(text))) {
+      const r = await authCall(env, "/auth/user-set-status",
+        { uid: m[1], status: "rejected" });
+      if (!r.ok && r.transient) return retry();
+      await reply("❌ دسترسی قطع شد: " + m[1]);
+      return done();
+    }
+  }
+  return done();
 }
 
 async function handleApi(request, env, url) {
   if (request.method !== "POST") return json({ error: "method" }, 405);
-  if (!originOk(request, url)) return json({ error: "bad-origin" }, 403);
+  if (!originOk(request, url, env)) return json({ error: "bad-origin" }, 403);
+  if (!["/api/ice", "/api/session", "/api/publish", "/api/subscribe",
+        "/api/renegotiate"].includes(url.pathname)) {
+    return json({ error: "not-found" }, 404);
+  }
+  // سطل هش کوکی/IP درون‌حافظه‌ای پیش از getSession؛ سیل درخواست اصلاً
+  // به DO احراز هویت نمی‌رسد.
+  const ip = await ipHash(request);
+  const cookieKey = await cookieBucketKey(request);
+  if (!preAuthRate("api-ip:" + ip, 3000, 60000) ||
+      !preAuthRate("api-cookie:" + cookieKey, 300, 60000)) {
+    return json({ error: "rate-limited" }, 429);
+  }
+  const detailed = await getSessionDetailed(request, env);
+  if (!detailed.session) {
+    return json({ error: detailed.transient ? "auth-unavailable" : "unauthorized" },
+      detailed.transient ? 503 : 401);
+  }
+  const session = detailed.session;
   if (!env.SFU_APP_ID || !env.SFU_APP_SECRET) return json({ error: "sfu-not-configured" }, 503);
-  const srcHash = await ipHash(request);
-  if (!(await rateLimit(env, "api:" + srcHash, 300, 60000, true))) {
+  // سقف سراسری DO: IP پیش از کلید uid بررسی می‌شود.
+  if (!(await rateLimit(env, "apiip:" + ip, 3000, 60000)) ||
+      !(await rateLimit(env, "apiuid:" + session.uid, 300, 60000))) {
     return json({ error: "rate-limited" }, 429);
   }
-  // سقف پایدار هر منبع برای ICE/session (جدا از شمارنده‌ی هر سوکت).
-  if (url.pathname === "/api/ice" &&
-      !(await rateLimit(env, "ice:" + srcHash, 30, 3600000, true))) {
-    return json({ error: "rate-limited" }, 429);
-  }
-  if (url.pathname === "/api/session" &&
-      !(await rateLimit(env, "session:" + srcHash, 60, 3600000, true))) {
-    return json({ error: "rate-limited" }, 429);
-  }
-  const parsed = await readJsonBody(request, 131072);
-  if (!parsed.ok) {
-    return json({ error: parsed.status === 413 ? "too-large" : "bad-json" }, parsed.status);
-  }
+  const parsed = await readJsonBody(request, MAX_API_BODY_BYTES);
+  if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
   const body = parsed.body;
   const room = body.room;
   const authz = request.headers.get("Authorization") || "";
   const token = authz.startsWith("Bearer ") ? authz.slice(7) : "";
-  if (!ROOM_RE.test(room || "") || typeof body.id !== "string" || !token) {
+  if (typeof room !== "string" || !ROOM_RE.test(room) ||
+      typeof body.id !== "string" || body.id.length > 64 ||
+      !token || token.length > 64) {
     return json({ error: "not-in-room" }, 403);
+  }
+  if ((url.pathname === "/api/publish" || url.pathname === "/api/subscribe") &&
+      (!Array.isArray(body.tracks) || !body.tracks.length || body.tracks.length > 16 ||
+       body.tracks.some((t) => !isPlainObject(t)))) {
+    return json({ error: "bad-tracks" }, 400);
   }
   const auth = (action, extra) => apiAuth(env, room, body.id, token, action, extra);
 
   if (url.pathname === "/api/ice") {
-    if (await usageCapReached(env)) return json({ error: "usage-cap" }, 429);
     const a = await auth("ice");
     if (!a.ok) return json({ error: a.data.error || "not-in-room" }, a.status);
     const iceServers = [{ urls: "stun:stun.cloudflare.com:3478" }];
-    if (env.TURN_KEY_ID && env.TURN_KEY_SECRET) {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 5000);
-        const res = await fetch(
-          SFU_BASE + "/turn/keys/" + env.TURN_KEY_ID + "/credentials/generate-ice-servers",
-          {
-            method: "POST",
-            signal: ctrl.signal,
-            headers: {
-              Authorization: "Bearer " + env.TURN_KEY_SECRET,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ ttl: TURN_TTL_S }),
+    // اعتبار TURN فقط وقتی سقف مصرف قطعی پر نیست و auth گذرا نیست.
+    if (a.data.turnAllowed && env.TURN_KEY_ID && env.TURN_KEY_SECRET) {
+      const timeoutMs = Math.min(Math.max(Number(env.TURN_TIMEOUT_MS) || 5000, 10), 30000);
+      const res = await fetchWithTimeout(
+        SFU_BASE + "/turn/keys/" + env.TURN_KEY_ID + "/credentials/generate-ice-servers",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + env.TURN_KEY_SECRET,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ttl: TURN_TTL_S }),
+        }, timeoutMs);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.iceServers)) {
+          for (const srv of data.iceServers.slice(0, 8)) {
+            if (isPlainObject(srv) &&
+                (typeof srv.urls === "string" ||
+                 (Array.isArray(srv.urls) &&
+                  srv.urls.every((u) => typeof u === "string" && u.length <= 256)))) {
+              iceServers.push(srv);
+            }
           }
-        ).finally(() => clearTimeout(timer));
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.iceServers)) iceServers.push(...data.iceServers);
         }
-      } catch (e) { /* بدون TURN ادامه می‌دهیم */ }
+      }
     }
     return json({ iceServers });
   }
@@ -1721,24 +3767,33 @@ async function handleApi(request, env, url) {
   if (url.pathname === "/api/session") {
     const a = await auth("session");
     if (!a.ok) return json({ error: a.data.error || "not-in-room" }, a.status);
-    if (await usageCapReached(env)) {
-      await auth("session-refund");
-      return json({ error: "usage-cap" }, 429);
+    const reservationId = a.data.reservationId;
+    const r = await sfuCall(env, "/sessions/new", "POST");
+    const newSessionId = r.data && typeof r.data.sessionId === "string"
+      ? r.data.sessionId : "";
+    if (r.status < 300 && /^[A-Za-z0-9-]{8,64}$/.test(newSessionId)) {
+      let reg = await auth("register-session",
+        { sessionId: newSessionId, reservationId });
+      if (!reg.ok && reg.status >= 500) {
+        // ثبت session idempotent است؛ یک retry پاسخ گم‌شده را بازیابی می‌کند.
+        reg = await auth("register-session",
+          { sessionId: newSessionId, reservationId });
+      }
+      if (!reg.ok) {
+        await closeOrphanSfuSession(env, newSessionId).catch(() => {});
+        await auth("session-rollback", { reservationId });
+        return json({ error: "sfu-error" }, 502);
+      }
+      return json({ sessionId: newSessionId }, r.status);
     }
-    const r = await sfuCall(env, "/sessions/new", "POST"); // بدون body؛ {} خطای ۴۰۰ می‌دهد
-    if (r.status < 300 && r.data && r.data.sessionId) {
-      await auth("register-session", { sessionId: r.data.sessionId });
-    } else {
-      await auth("session-refund"); // شکست بالادست از سهم کاربر کم نمی‌کند
-    }
-    return json(r.data || { error: "sfu" }, r.status);
+    await auth("session-rollback", { reservationId });
+    return json({ error: "sfu-error" }, r.status >= 300 ? r.status : 502);
   }
 
   const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
   if (!/^[A-Za-z0-9-]{8,64}$/.test(sessionId)) return json({ error: "bad-session" }, 400);
 
   if (url.pathname === "/api/publish") {
-    if (await usageCapReached(env)) return json({ error: "usage-cap" }, 429);
     const sdp = body.sessionDescription;
     if (!sdp || sdp.type !== "offer" || typeof sdp.sdp !== "string" || sdp.sdp.length > 65536) {
       return json({ error: "bad-publish" }, 400);
@@ -1749,54 +3804,71 @@ async function handleApi(request, env, url) {
       sessionDescription: { type: "offer", sdp: sdp.sdp },
       tracks: a.data.tracks.map((t) => ({ location: "local", mid: t.mid, trackName: t.trackName })),
     });
-    if (r.status >= 300) await auth("publish-failed");
-    if (r.status < 300) {
-      // فقط trackهای بدون خطا ثبت/اعلام می‌شوند.
-      const respTracks = r.data && Array.isArray(r.data.tracks) ? r.data.tracks : null;
-      const okTracks = a.data.tracks.filter((t, i) => {
-        if (!respTracks) return true;
-        const rt = respTracks.find((x) => x && x.trackName === t.trackName) || respTracks[i];
-        return !(rt && rt.errorCode);
-      });
-      if (okTracks.length) {
-        await auth("published-record", { sessionId, tracks: okTracks });
-      } else if (respTracks) {
-        await auth("publish-failed");
-      }
+    if (r.status >= 300 || !r.data || !r.data.sessionDescription ||
+        typeof r.data.sessionDescription.sdp !== "string") {
+      await auth("publish-rollback", { sessionId, tracks: a.data.tracks });
+      return json({ error: "sfu-error" }, r.status >= 300 ? r.status : 502);
     }
-    return json(r.data || { error: "sfu" }, r.status);
+    const respTracks = Array.isArray(r.data.tracks) ? r.data.tracks : [];
+    const succeeded = [];
+    const failed = [];
+    a.data.tracks.forEach((t, idx) => {
+      const resp = respTracks.find((x) => x && x.trackName === t.trackName) ||
+        respTracks.find((x) => x && String(x.mid) === String(t.mid)) ||
+        respTracks[idx];
+      if (resp && !resp.errorCode) succeeded.push(t); else failed.push(t);
+    });
+    if (failed.length) {
+      await auth("publish-rollback", { sessionId, tracks: failed });
+    }
+    if (succeeded.length) {
+      let rec = await auth("published-record", { sessionId, tracks: succeeded });
+      if (!rec.ok && rec.status >= 500) {
+        rec = await auth("published-record", { sessionId, tracks: succeeded });
+      }
+      if (!rec.ok) return json({ error: "sfu-error" }, 502);
+    }
+    if (!succeeded.length) return json({ error: "sfu-track-error" }, 502);
+    return json(r.data, r.status);
   }
 
   if (url.pathname === "/api/subscribe") {
-    if (await usageCapReached(env)) return json({ error: "usage-cap" }, 429);
     const a = await auth("subscribe", { sessionId, tracks: body.tracks });
     if (!a.ok) return json({ error: a.data.error || "forbidden" }, a.status);
-    const tracks = Array.isArray(a.data.tracks) ? a.data.tracks : body.tracks.slice(0, 16);
-    if (!tracks.length) return json({ tracks: [], deduped: true });
+    const tracks = Array.isArray(a.data.tracks) ? a.data.tracks : [];
     const r = await sfuCall(env, "/sessions/" + sessionId + "/tracks/new", "POST", {
       tracks: tracks.map((t) => ({
-        location: "remote",
-        sessionId: String(t.sessionId).slice(0, 64),
-        trackName: String(t.trackName).slice(0, 80),
+        location: "remote", sessionId: t.sessionId, trackName: t.trackName,
       })),
     });
     if (r.status >= 300) {
-      await auth("subscribe-refund", { count: tracks.length,
-        trackKeys: tracks.map((t) => t.sessionId + "|" + t.trackName) });
-    } else if (r.data && Array.isArray(r.data.tracks)) {
-      const failedKeys = r.data.tracks
-        .map((t, i) => (t && t.errorCode && tracks[i])
-          ? tracks[i].sessionId + "|" + tracks[i].trackName : null)
-        .filter(Boolean);
-      if (failedKeys.length) {
-        await auth("subscribe-refund", { count: failedKeys.length, trackKeys: failedKeys });
-      }
+      await auth("subscribe-rollback", { sessionId, tracks });
+      return json({ error: "sfu-error" }, r.status);
     }
-    return json(r.data || { error: "sfu" }, r.status);
+    // اشتراک per-track ثبت می‌شود: موفق‌ها با mid فعال، ناموفق‌ها برای
+    // بستن/بازبینی به دفتر closing می‌روند و در مصرف می‌مانند تا تأیید.
+    const respTracks = r.data && Array.isArray(r.data.tracks) ? r.data.tracks : [];
+    const succeeded = [];
+    const failed = [];
+    tracks.forEach((t, idx) => {
+      const resp = respTracks.find((x) => x && x.trackName === t.trackName) ||
+        respTracks[idx];
+      const rec = Object.assign({}, t,
+        { mid: resp && resp.mid !== undefined ? String(resp.mid) : null });
+      if (resp && !resp.errorCode) succeeded.push(rec); else failed.push(rec);
+    });
+    let rec = await auth("subscribe-record",
+      { sessionId, tracks: succeeded, failed });
+    if (!rec.ok && rec.status >= 500) {
+      rec = await auth("subscribe-record",
+        { sessionId, tracks: succeeded, failed });
+    }
+    // اگر ثبت پاسخ ندهد، اشتراک pending در سرور شمرده می‌ماند و رسانه‌ی
+    // سالم کاربر به‌خاطر خطای ثبت قطع نمی‌شود.
+    return json(r.data || { error: "sfu-error" }, r.status);
   }
 
   if (url.pathname === "/api/renegotiate") {
-    if (await usageCapReached(env)) return json({ error: "usage-cap" }, 429);
     const sdp = body.sessionDescription;
     if (!sdp || sdp.type !== "answer" || typeof sdp.sdp !== "string" || sdp.sdp.length > 65536) {
       return json({ error: "bad-answer" }, 400);
@@ -1806,8 +3878,8 @@ async function handleApi(request, env, url) {
     const r = await sfuCall(env, "/sessions/" + sessionId + "/renegotiate", "PUT", {
       sessionDescription: { type: "answer", sdp: sdp.sdp },
     });
-    if (r.status >= 300) await auth("renegotiate-failed");
-    return json(r.data || { ok: r.status < 300 }, r.status);
+    if (r.status >= 300) return json({ error: "sfu-error" }, r.status);
+    return json(r.data || { ok: true }, r.status);
   }
 
   return json({ error: "not-found" }, 404);
@@ -1860,7 +3932,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v3";
+const CACHE = "khras-shell-v25";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -1875,14 +3947,12 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/ws/")) return;
+  // صفحه network-first است تا هر دیپلوی خودکار برسد؛ کش فقط fallback آفلاین.
   if (url.pathname === "/" || url.pathname === "/index.html" ||
       e.request.mode === "navigate") {
-    // پوسته‌ی صفحه اول از شبکه می‌آید تا نسخه‌ی تازه بماند؛ کش فقط پشتیبان آفلاین است.
     e.respondWith(fetch(e.request).then((res) => {
-      if (res.ok) {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put("/", copy));
-      }
+      const copy = res.clone();
+      caches.open(CACHE).then((c) => c.put("/", copy)).catch(() => {});
       return res;
     }).catch(() => caches.match("/")));
     return;
@@ -1906,20 +3976,52 @@ function pngResponse(b64) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/telegram/webhook") return handleTelegramWebhook(request, env);
+    if (url.pathname.startsWith("/api/auth/") || url.pathname === "/api/me") {
+      return handleAuth(request, env, url);
+    }
     if (url.pathname.startsWith("/ws/")) {
-      if (!originOk(request, url)) {
+      if (!originOk(request, url, env)) {
         return new Response("bad origin", { status: 403, headers: withSec() });
       }
       const room = url.pathname.slice(4);
       if (!ROOM_RE.test(room)) {
         return new Response("bad room", { status: 400, headers: withSec() });
       }
-      if (!(await rateLimit(env, "join:" + (await ipHash(request)), 60, 600000)) ||
-          !(await rateLimit(env, "joinroom:" + room, 600, 600000))) {
+      // سطل هش کوکی/IP پیش از getSession است.
+      const ip = await ipHash(request);
+      const cookieKey = await cookieBucketKey(request);
+      if (!preAuthRate("ws-ip:" + ip, 1200, 600000) ||
+          !preAuthRate("ws-cookie:" + cookieKey, 120, 600000)) {
         return new Response("rate limited", { status: 429, headers: withSec() });
       }
+      const detailed = await getSessionDetailed(request, env);
+      if (!detailed.session) {
+        return new Response(detailed.transient ? "auth unavailable" : "unauthorized",
+          { status: detailed.transient ? 503 : 401, headers: withSec() });
+      }
+      const session = detailed.session;
+      // سقف سراسری DO: IP و اتاق پیش از کلید uid بررسی می‌شوند.
+      if (!(await rateLimit(env, "joinip:" + ip, 600, 600000)) ||
+          !(await rateLimit(env, "joinroom:" + room, 600, 600000)) ||
+          !(await rateLimit(env, "joinuid:" + session.uid, 60, 600000)) ||
+          !(await rateLimit(env, "joinuidroom:" + session.uid + ":" + room, 30, 600000))) {
+        return new Response("rate limited", { status: 429, headers: withSec() });
+      }
+      const headers = new Headers(request.headers);
+      headers.delete("X-Khras-Uid");
+      headers.delete("X-Khras-Name");
+      headers.delete("X-Khras-IpHash");
+      headers.set("X-Khras-Uid", session.uid);
+      headers.set("X-Khras-Name", encodeURIComponent(session.name || ""));
+      headers.set("X-Khras-IpHash", ip);
+      headers.set("X-Khras-Deadline", String(Date.now() + doTimeoutMs(env)));
       const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-      return stub.fetch(request);
+      try {
+        return await doFetch(env, stub, new Request(request, { headers }));
+      } catch (e) {
+        return new Response("room timeout", { status: 503, headers: withSec() });
+      }
     }
     if (FONTS[url.pathname]) return fontResponse(FONTS[url.pathname]);
     if (ICONS[url.pathname]) return pngResponse(ICONS[url.pathname]);
@@ -1928,14 +4030,6 @@ export default {
         "Content-Type": "image/svg+xml",
         "Cache-Control": "public, max-age=31536000, immutable",
       }) });
-    }
-    if (url.pathname === "/e2ee-core.js" || url.pathname === "/e2ee-worker.js") {
-      return new Response(
-        url.pathname === "/e2ee-core.js" ? E2EE_CORE_JS : E2EE_CORE_JS + E2EE_WORKER_JS,
-        { headers: withSec({
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": "no-store",
-        }) });
     }
     if (url.pathname === "/manifest.webmanifest") {
       return new Response(MANIFEST, { headers: withSec({
@@ -1959,260 +4053,6 @@ export default {
     return new Response("not found", { status: 404, headers: withSec() });
   },
 };
-
-// --- هسته‌ی رمزنگاری سرتاسری: هم در صفحه، هم در Worker فریم‌ها، هم در تست ---
-const E2EE_CORE_JS = `// خراس — هسته‌ی رمزنگاری سرتاسری (E2EE)
-// قالب فریم به سبک SFrame: چند بایت اول برای مسیریابی SFU باز می‌ماند و
-// احراز می‌شود؛ بقیه‌ی فریم با AES-128-GCM قفل است. کلید هر فرستنده از
-// کلید دوره مشتق می‌شود تا nonce هیچ‌وقت بین دو نفر تکرار نشود.
-"use strict";
-var KhrasE2EE = (function () {
-  var MAGIC0 = 0x4b, MAGIC1 = 0x45, VERSION = 1, HEADER = 15;
-  var epochs = new Map();      // epochId -> Uint8Array(32)
-  var keyCache = new Map();    // epochId|sender|slot -> Promise<CryptoKey>
-  var counters = new Map();    // slot -> counter (فقط فرستنده‌ی خودم)
-  var plainSenders = new Set();// فرستنده‌هایی که با هشدار، بدون رمزنگاری ادامه دادند
-  var epochStale = false;      // بعد از بازگشت/تغییر عضویت تا رسیدن دوره‌ی تازه
-  var frameReplay = new Map(); // epoch|sender|slot -> { max, seen:Set }
-  var chatReplay = new Set();  // epoch|sender|iv پیام‌های چت بازشده
-
-  function b64uEncode(bytes) {
-    var bin = "";
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).split("+").join("-").split("/").join("_").split("=").join("");
-  }
-  function b64uDecode(text) {
-    var b64 = String(text).split("-").join("+").split("_").join("/");
-    while (b64.length % 4) b64 += "=";
-    var bin = atob(b64), out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-  function concat(parts) {
-    var len = 0;
-    parts.forEach(function (p) { len += p.length; });
-    var out = new Uint8Array(len), off = 0;
-    parts.forEach(function (p) { out.set(p, off); off += p.length; });
-    return out;
-  }
-  function utf8(text) { return new TextEncoder().encode(text); }
-
-  async function hkdf(ikm, info, bytes) {
-    var key = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-    var bits = await crypto.subtle.deriveBits(
-      { name: "HKDF", hash: "SHA-256", salt: utf8("khras-e2ee-v1"), info: utf8(info) },
-      key, (bytes || 32) * 8);
-    return new Uint8Array(bits);
-  }
-  async function senderKey(epochId, senderId, slot) {
-    var cacheKey = epochId + "|" + senderId + "|" + slot;
-    if (!keyCache.has(cacheKey)) {
-      var epochKey = epochs.get(epochId);
-      if (!epochKey) return null;
-      keyCache.set(cacheKey, hkdf(epochKey, "frame:" + senderId + ":" + slot, 16)
-        .then(function (raw) {
-          return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
-        }));
-    }
-    return keyCache.get(cacheKey);
-  }
-  function setEpoch(epochId, keyBytes) {
-    epochStale = false;
-    epochs.set(epochId >>> 0, keyBytes);
-    // فقط چند دوره‌ی آخر نگه داشته می‌شود (برای فریم/چت در راه).
-    while (epochs.size > 4) {
-      var oldest = epochs.keys().next().value;
-      epochs.delete(oldest);
-      keyCache.forEach(function (v, k) {
-        if (k.indexOf(oldest + "|") === 0) keyCache.delete(k);
-      });
-      frameReplay.forEach(function (v, k) {
-        if (k.indexOf(oldest + "|") === 0) frameReplay.delete(k);
-      });
-    }
-  }
-  function currentEpoch() {
-    var last = null;
-    epochs.forEach(function (v, k) { last = k; });
-    return last;
-  }
-  function clearPrefixLen(kind, isKeyFrame, dataLen) {
-    var n = kind === "audio" ? 1 : (isKeyFrame ? 10 : 3);
-    return Math.min(n, Math.max(0, dataLen - 1));
-  }
-  function headerBytes(epochId, counter) {
-    var h = new Uint8Array(HEADER);
-    var dv = new DataView(h.buffer);
-    h[0] = MAGIC0; h[1] = MAGIC1; h[2] = VERSION;
-    dv.setUint32(3, epochId >>> 0);
-    dv.setBigUint64(7, BigInt(counter));
-    return h;
-  }
-  function nonce(counter) {
-    var n = new Uint8Array(12);
-    new DataView(n.buffer).setBigUint64(4, BigInt(counter));
-    return n;
-  }
-
-  // رمز فریم خروجی. اگر کلید دوره نیست null برمی‌گردد تا فریم دور انداخته شود
-  // (fail-closed؛ فریم باز هرگز فرستاده نمی‌شود).
-  async function encryptFrame(opts, data, isKeyFrame) {
-    if (epochStale) return null;
-    var epochId = currentEpoch();
-    if (epochId === null) return null;
-    var key = await senderKey(epochId, opts.senderId, opts.slot);
-    if (!key) return null;
-    var counter = (counters.get(opts.slot) || 0) + 1;
-    counters.set(opts.slot, counter);
-    var clearLen = clearPrefixLen(opts.kind, isKeyFrame, data.length);
-    var clear = data.slice(0, clearLen);
-    var header = headerBytes(epochId, counter);
-    var aad = concat([clear, header, utf8(opts.senderId + ":" + opts.slot)]);
-    var ct = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: nonce(counter), additionalData: aad },
-      key, data.slice(clearLen));
-    return concat([clear, header, new Uint8Array(ct)]);
-  }
-
-  // باز کردن فریم ورودی. فریم بدون نشان رمز فقط از فرستنده‌ی «بدون رمزنگاری»
-  // پذیرفته می‌شود؛ بقیه دور انداخته می‌شوند.
-  function replaySeen(epochId, opts, counter) {
-    var rec = frameReplay.get(epochId + "|" + opts.senderId + "|" + opts.slot);
-    if (!rec) return false;
-    return rec.seen.has(counter) || counter <= rec.max - 64;
-  }
-  function replayRecord(epochId, opts, counter) {
-    var key = epochId + "|" + opts.senderId + "|" + opts.slot;
-    var rec = frameReplay.get(key) || { max: counter, seen: new Set() };
-    rec.seen.add(counter);
-    if (counter > rec.max) rec.max = counter;
-    rec.seen.forEach(function (c) { if (c <= rec.max - 64) rec.seen.delete(c); });
-    frameReplay.set(key, rec);
-  }
-  async function decryptFrame(opts, data) {
-    if (epochStale) return null;
-    // آفست‌های معمول اول؛ فریم خیلی کوچک پیشوند کوتاه‌تری دارد، پس بقیه‌ی
-    // آفست‌های ممکن هم به‌عنوان جایگزین آزموده می‌شوند (احراز GCM نگهبان است).
-    var offsets = opts.kind === "audio" ? [1, 0] : [10, 3, 0, 1, 2, 4, 5, 6, 7, 8, 9];
-    var sawMagic = false;
-    for (var i = 0; i < offsets.length; i++) {
-      var off = offsets[i];
-      if (data.length > off + HEADER + 16 &&
-          data[off] === MAGIC0 && data[off + 1] === MAGIC1 && data[off + 2] === VERSION) {
-        sawMagic = true;
-        var header = data.slice(off, off + HEADER);
-        var dv = new DataView(header.buffer, header.byteOffset, HEADER);
-        var epochId = dv.getUint32(3);
-        var counter = Number(dv.getBigUint64(7));
-        if (replaySeen(epochId, opts, counter)) return null;
-        var key = await senderKey(epochId, opts.senderId, opts.slot);
-        if (!key) return null;
-        var clear = data.slice(0, off);
-        var aad = concat([clear, header, utf8(opts.senderId + ":" + opts.slot)]);
-        try {
-          var pt = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: nonce(counter), additionalData: aad },
-            key, data.slice(off + HEADER));
-          replayRecord(epochId, opts, counter);
-          return concat([clear, new Uint8Array(pt)]);
-        } catch (e) { /* آفست جایگزین بعدی */ }
-      }
-    }
-    if (!sawMagic && plainSenders.has(opts.senderId)) return data;
-    return null;
-  }
-
-  async function chatKey(epochId) {
-    var epochKey = epochs.get(epochId >>> 0);
-    if (!epochKey) return null;
-    var raw = await hkdf(epochKey, "chat", 16);
-    return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
-  }
-  // AAD چت به اتاق، فرستنده و دوره بسته است؛ جابه‌جایی پیام بین اتاق/نفر رد می‌شود.
-  function chatAad(ctx, epochId) {
-    var room = ctx && ctx.room ? String(ctx.room) : "";
-    var sender = ctx && ctx.sender ? String(ctx.sender) : "";
-    return utf8(room + "|" + sender + "|" + (epochId >>> 0));
-  }
-  async function encryptChat(text, ctx) {
-    if (epochStale) return null;
-    var epochId = currentEpoch();
-    if (epochId === null) return null;
-    var key = await chatKey(epochId);
-    var iv = crypto.getRandomValues(new Uint8Array(12));
-    var ct = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: iv, additionalData: chatAad(ctx, epochId) }, key, utf8(text));
-    return { epoch: epochId, iv: b64uEncode(iv), ct: b64uEncode(new Uint8Array(ct)) };
-  }
-  async function decryptChat(enc, ctx, opts) {
-    if (!enc) return null;
-    var replayKey = (enc.epoch >>> 0) + "|" +
-      (ctx && ctx.sender ? String(ctx.sender) : "") + "|" + enc.iv;
-    if (!(opts && opts.allowReplay) && chatReplay.has(replayKey)) return null;
-    var key = await chatKey(enc.epoch);
-    if (!key) return null;
-    try {
-      var pt = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64uDecode(enc.iv),
-          additionalData: chatAad(ctx, enc.epoch) }, key, b64uDecode(enc.ct));
-      chatReplay.add(replayKey);
-      if (chatReplay.size > 512) chatReplay.delete(chatReplay.values().next().value);
-      return new TextDecoder().decode(pt);
-    } catch (e) { return null; }
-  }
-
-  return {
-    b64uEncode: b64uEncode, b64uDecode: b64uDecode, hkdf: hkdf, utf8: utf8,
-    setEpoch: setEpoch, currentEpoch: currentEpoch,
-    encryptFrame: encryptFrame, decryptFrame: decryptFrame,
-    encryptChat: encryptChat, decryptChat: decryptChat,
-    setPlainSender: function (id, plain) {
-      if (plain) plainSenders.add(id); else plainSenders.delete(id);
-    },
-    hasEpoch: function (epochId) { return epochs.has(epochId >>> 0); },
-    setEpochStale: function (stale) { epochStale = !!stale; },
-    isEpochStale: function () { return epochStale; },
-  };
-})();
-if (typeof module !== "undefined" && module.exports) module.exports = KhrasE2EE;
-`;
-const E2EE_WORKER_JS = `
-// Worker رمزنگاری فریم‌ها (Encoded Transform) — نخ اصلی صفحه گیر نمی‌کند.
-self.onmessage = function (e) {
-  var m = e.data || {};
-  if (m.type === "epoch") {
-    KhrasE2EE.setEpoch(m.epoch, KhrasE2EE.b64uDecode(m.key));
-  } else if (m.type === "plain") {
-    KhrasE2EE.setPlainSender(m.id, !!m.plain);
-  } else if (m.type === "stale") {
-    KhrasE2EE.setEpochStale(!!m.stale);
-  }
-};
-self.onrtctransform = function (event) {
-  var transformer = event.transformer;
-  var opts = transformer.options || {};
-  var reader = transformer.readable.getReader();
-  var writer = transformer.writable.getWriter();
-  (async function () {
-    for (;;) {
-      var read = await reader.read();
-      if (read.done) break;
-      var frame = read.value;
-      try {
-        var data = new Uint8Array(frame.data);
-        var out = opts.op === "encrypt"
-          ? await KhrasE2EE.encryptFrame(opts, data, frame.type === "key")
-          : await KhrasE2EE.decryptFrame(opts, data);
-        if (out) {
-          frame.data = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-          await writer.write(frame);
-        }
-        // فریم بدون کلید یا خراب دور انداخته می‌شود؛ باز فرستاده نمی‌شود.
-      } catch (err) { /* دور انداختن فریم خراب */ }
-    }
-  })();
-};
-`;
 
 const PAGE = `<!doctype html>
 <html lang="fa" dir="rtl">
@@ -2255,6 +4095,13 @@ const PAGE = `<!doctype html>
   main { flex:1; min-height:0; padding:0; width:100%; display:flex; flex-direction:column; }
   #joinBox { position:fixed; inset:0; z-index:1; background:#000; }
   #joinBox[hidden] { display:none; }
+  #loginBox { position:absolute; z-index:6; inset-inline:16px; top:22dvh; max-width:420px;
+    margin-inline:auto; background:rgba(20,20,20,.92); border:1px solid var(--line);
+    border-radius:20px; padding:22px; text-align:center; backdrop-filter:blur(8px); }
+  #loginBox[hidden] { display:none; }
+  #loginBox h2 { margin:0 0 8px; font-size:19px; }
+  #loginBox p { color:var(--mist); font-size:14px; line-height:1.9; margin:0 0 16px; }
+  #loginStatus { min-height:22px; color:var(--amber); font-size:13.5px; margin-top:12px; }
   #joinBox::after { content:""; position:absolute; inset-inline:0; bottom:0; height:46dvh;
              background:linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0));
              pointer-events:none; }
@@ -2282,27 +4129,86 @@ const PAGE = `<!doctype html>
   .flipFab:disabled { opacity:.55; }
   /* دکمه‌ی چرخش داخل جریان نوار لابی است تا هیچ‌وقت روی قرص‌ها نیفتد */
   #lobbyFlipBtn { position:relative; align-self:flex-end; flex:none; width:52px; height:52px; }
-  /* دکمه‌ی چرخش کنار اسم و سمت راست آن است، در همه‌ی حالت‌ها */
-  .tile.local .label .flipFab { position:static; flex:none; width:44px; height:44px; }
-  .tile.local .label .flipFab svg { width:23px; height:23px; }
+  .tile.local .flipFab { bottom:12px; inset-inline-end:12px; width:52px; height:52px; }
+  #grid[data-remotes="0"] .tile.local .flipFab,
+  .tile.local:not(.pip) .flipFab { bottom:calc(108px + env(safe-area-inset-bottom)); inset-inline-end:16px; }
+  /* دکمه‌ی چرخش روی گوشه‌ی بیرونی کاشی کوچک است، نه داخل تصویر */
+  .tile.local.pip .flipFab { width:44px; height:44px; bottom:-16px; inset-inline-end:-16px; }
+  .tile.local.pip .flipFab svg { width:23px; height:23px; }
   #previewEmpty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                   background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   #previewEmpty span { width:110px; height:110px; border-radius:50%; border:3px solid var(--amber);
              background:rgba(255,184,77,.08); display:flex; align-items:center; justify-content:center;
              font-size:48px; font-weight:800; color:var(--amber); }
+  #drawerBtn { pointer-events:auto; flex:none; background:rgba(14,14,14,.82); border:1px solid rgba(255,255,255,.16); width:40px; height:40px; padding:0; border-radius:50%; font-size:17px; }
+  #drawer { position:fixed; z-index:19; top:calc(62px + env(safe-area-inset-top)); inset-inline-start:14px; width:min(360px, calc(100vw - 28px)); display:flex; flex-direction:column; gap:9px; background:rgba(12,12,12,.94); border:1px solid rgba(255,255,255,.14); border-radius:20px; padding:12px; backdrop-filter:blur(8px); }
+  #drawer[hidden] { display:none; }
+  #drawerRow { display:flex; justify-content:center; }
+  #drawerBtn, #langBtn, #roomHint .chip, #roomCodeToggle { height:42px; border-radius:999px; background:rgba(18,18,18,.82); border:1px solid rgba(255,255,255,.16); color:var(--foam); font-size:13px; font-weight:700; font-family:inherit; display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0 16px; backdrop-filter:blur(6px); }
+  #drawerBtn { width:42px; padding:0; font-size:16px; }
+  #identityOverlay::before { content:""; position:absolute; inset:0; background:radial-gradient(circle at 50% 46%, rgba(245,176,65,.17), rgba(245,176,65,0) 46%); pointer-events:none; }
+  #identityOverlay { position:absolute; inset:0; z-index:3; display:flex; flex-direction:column;
+             align-items:center; justify-content:center; gap:14px; pointer-events:none; }
+  #identityOverlay #previewAvatar { width:110px; height:110px; border-radius:50%;
+             border:3px solid var(--amber); background:rgba(255,184,77,.08);
+             display:flex; align-items:center; justify-content:center;
+             font-size:48px; font-weight:800; color:var(--amber); }
+  #profilePhoto { width:110px; height:110px; border-radius:50%; object-fit:cover; border:3px solid var(--amber); }
+  #identityOverlay #name { width:min(300px,80vw); text-align:center; font-size:19px; font-weight:700;
+             background:rgba(0,0,0,.45); border:0; border-radius:999px; padding:8px 16px;
+             color:var(--foam); pointer-events:auto; text-shadow:0 1px 8px rgba(0,0,0,.8); }
+  body.incall #drawerBtn, body.incall #drawer { display:none !important; }
+  /* تب‌های تماس|چت: وسط بالای صفحه، زیر هدر؛ در تماس پنهان، در چت‌تنها بالای پنل */
+  #modeTabs { position:fixed; z-index:21; top:calc(64px + env(safe-area-inset-top));
+    left:50%; transform:translateX(-50%); display:flex; gap:4px; padding:4px;
+    background:rgba(18,18,18,.85); border:1px solid rgba(255,255,255,.16);
+    border-radius:999px; backdrop-filter:blur(8px); }
+  #modeTabs button { height:38px; padding:0 30px; border-radius:999px; background:transparent;
+    color:var(--mist); font-size:14.5px; font-weight:800; font-family:inherit; }
+  #modeTabs button.active { background:var(--amber); color:var(--amber-ink); }
+  body.incall #modeTabs { display:none; }
+  body.chatonly #modeTabs { z-index:60; }
+  /* در چت‌تنها نشان مصرف و دکمه‌ی زبان زیر شیت چت نمی‌مانند */
+  body.chatonly header { z-index:60; }
+  body.chatonly #usageBadge { z-index:60; }
+  #modeTabs button:disabled { opacity:.55; cursor:default; }
+  #drawer { top:calc(116px + env(safe-area-inset-top)); }
+  body.chatonly #drawerBtn, body.chatonly #drawer { display:none !important; }
+  body.chatonly #chatSheet .backdrop { display:none; }
+  body.chatonly #chatSheet .sheet { inset:0; bottom:0; height:100dvh; max-height:none;
+    width:min(640px,100%); max-width:640px; border-radius:0; border:0;
+    padding-top:calc(124px + env(safe-area-inset-top)); }
+  body.chatonly #chatSheet .handle { display:none; }
+  .msg.system { align-self:center; background:transparent; border:0; color:var(--mist);
+    font-size:12.5px; text-align:center; padding:2px 10px; }
   #lobbyBar { position:absolute; z-index:5; inset-inline:0;
               bottom:calc(16px + env(safe-area-inset-bottom));
               width:min(430px, calc(100vw - 28px)); margin:0 auto;
               display:flex; flex-direction:column; gap:10px; }
   #lobbyToggles { display:flex; gap:9px; }
-  #lobbyToggles button { flex:1; display:flex; align-items:center; justify-content:center; gap:8px;
-                  padding:12px; border-radius:999px; font-size:14.5px; font-weight:700;
+  /* سه قرص کنار هم در عرض 360 هرکدام ~97px جا دارند ولی «🔐 رمزنگاری
+     خاموش» ~108px است؛ بدون wrap از قرص بیرون می‌زد. حالا وضعیت
+     (روشن/خاموش) در صورت نیاز زیر برچسب می‌رود. */
+  #lobbyToggles button { flex:1; display:flex; flex-wrap:wrap; row-gap:2px; align-items:center; justify-content:center; gap:5px;
+                  padding:10px 4px; font-size:13px; border-radius:999px; font-size:14.5px; font-weight:700;
                   background:rgba(14,14,14,.82); border:1px solid rgba(255,255,255,.16); }
   #lobbyToggles button.active { border-color:var(--amber); color:var(--amber); background:rgba(58,36,3,.82); }
   #lobbyToggles button .st { font-size:12px; color:var(--mist); }
   #lobbyToggles button.active .st { color:var(--amber); }
   #joinBox #roomHint { text-align:center; margin:2px 0 0;
              display:flex; justify-content:center; gap:8px; flex-wrap:wrap; }
+  #roomCodeRow, #roomCodeRow2 { display:flex; gap:9px; }
+  #e2eeBtn { display:flex; align-items:center; justify-content:center; gap:8px;
+    padding:12px; border-radius:999px; font-size:14px; font-weight:700;
+    background:rgba(14,14,14,.82); border:1px solid rgba(255,255,255,.16); }
+  #e2eeBtn.active { border-color:var(--amber); color:var(--amber); background:rgba(58,36,3,.82); }
+  #e2eeBtn .st { font-size:12px; color:var(--mist); }
+  #e2eeBtn.active .st { color:var(--amber); }
+  #roomCodeInput { flex:1; min-width:0; text-align:center; letter-spacing:2px;
+    text-transform:uppercase; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  #roomCodeBtn { flex:none; background:rgba(14,14,14,.82);
+    border:1px solid rgba(255,184,77,.55); color:var(--amber); font-weight:700; }
+  #roomCodeToggle { display:inline-flex; align-items:center; gap:7px; background:rgba(10,10,10,.78); border:1px solid rgba(255,255,255,.16); border-radius:999px; padding:8px 16px; color:var(--mist); font-size:13px; font-weight:700; font-family:inherit; cursor:pointer; }
   #lobbySettingsBtn { display:inline-flex; align-items:center; gap:7px;
              background:rgba(10,10,10,.78); border:1px solid rgba(255,255,255,.16);
              border-radius:999px; padding:8px 16px; color:var(--mist);
@@ -2313,15 +4219,6 @@ const PAGE = `<!doctype html>
   #roomHint .chip.copied { border-color:var(--amber); color:var(--amber); }
   #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px;
              font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; direction:ltr; }
-  #joinByCode { display:flex; gap:9px; }
-  #codeInput { flex:1; min-width:0; padding:12px 16px; font-size:15px; letter-spacing:1px; }
-  #codeInput::placeholder { letter-spacing:0; font-size:14px; }
-  #codeInput.invalid { border-color:var(--red); }
-  #codeJoinBtn { flex:none; padding:12px 18px; font-size:14.5px; font-weight:800;
-             color:var(--amber); background:rgba(58,36,3,.82);
-             border:1px solid rgba(255,184,77,.75); }
-  #codeError { margin:0; text-align:center; color:var(--red); font-size:13.5px; font-weight:700;
-             text-shadow:0 1px 8px rgba(0,0,0,.9); }
   body.incall { overflow:hidden; height:100dvh; }
   body.incall main { padding:0; max-width:none; }
   body.incall header { position:fixed; top:0; inset-inline:0; z-index:20; pointer-events:none;
@@ -2336,14 +4233,11 @@ const PAGE = `<!doctype html>
   #grid { position:fixed; inset:0; z-index:1; display:grid; gap:2px; background:#000;
           grid-template-columns:1fr; grid-auto-rows:1fr; }
   #grid[hidden] { display:none; }
-  #grid[data-cols="2"] { grid-template-columns:1fr 1fr; box-sizing:border-box;
-          padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
-  #grid[data-cols="2"] .tile.last-row .label { bottom:12px; }
+  #grid[data-cols="2"] { grid-template-columns:1fr 1fr; }
   @media (orientation:landscape) { #grid[data-remotes="2"] { grid-template-columns:1fr 1fr; } }
   #grid.spotlight { grid-template-columns:repeat(auto-fit,minmax(84px,1fr));
                     grid-template-rows:1fr 104px; grid-auto-rows:104px; }
-  #grid.spotlight .tile.spot { grid-column:1/-1; }
-  #grid.audio-only .tile.spot { display:none; }
+  #grid.spotlight .tile.spot { grid-column:1/-1; grid-row:1; }
   #grid.spotlight .tile.spot video { object-fit:contain; background:#000; }
   .tile { position:relative; background:#050505; overflow:hidden; min-height:0; min-width:0;
           transition:box-shadow .18s; }
@@ -2355,7 +4249,7 @@ const PAGE = `<!doctype html>
   .tile.local { order:99; }
   .tile.local.pip, .tile.pip-remote { position:fixed; z-index:15; width:104px; aspect-ratio:3/4;
               overflow:visible;
-              inset-inline-end:44px; bottom:calc(200px + env(safe-area-inset-bottom));
+              inset-inline-end:44px; bottom:calc(170px + env(safe-area-inset-bottom));
               border-radius:18px; border:1.5px solid rgba(255,184,77,.75);
               box-shadow:0 8px 28px rgba(0,0,0,.65);
               touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none;
@@ -2365,13 +4259,13 @@ const PAGE = `<!doctype html>
   .tile.local.pip video, .tile.pip-remote video,
   .tile.local.pip .empty, .tile.pip-remote .empty { border-radius:18px; }
   .tile.local.pip .label, .tile.pip-remote .label { display:flex;
-              top:calc(100% + 8px); bottom:auto;
+              top:calc(100% + 26px); bottom:auto;
               left:50%; right:auto; transform:translateX(-50%);
-              justify-content:center; padding:0; font-size:11.5px;
-              max-width:calc(100% + 110px); z-index:5; pointer-events:none; }
-  .tile.local.pip .label .flipFab { pointer-events:auto; }
-  .tile.local.pip .namePill, .tile.pip-remote .namePill { padding:4px 10px;
-              background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.35); }
+              justify-content:center; padding:4px 10px; font-size:11.5px;
+              background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.35);
+              max-width:calc(100% + 72px); z-index:5; pointer-events:none; }
+  .tile.local.pip .label span:last-child, .tile.pip-remote .label span:last-child {
+              overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .pipResize { display:none; position:absolute; z-index:6; top:0; left:0; width:34px; height:34px;
               cursor:nwse-resize; touch-action:none; }
   .pipResize::before { content:""; position:absolute; top:7px; left:7px; width:14px; height:14px;
@@ -2380,33 +4274,36 @@ const PAGE = `<!doctype html>
   .tile.local.pip .pipResize, .tile.pip-remote .pipResize { display:block; }
   .tile.local.pip .empty span, .tile.pip-remote .empty span { width:44px; height:44px; font-size:20px; border-width:2px; }
   .tile.local.expanded { position:fixed; inset:0; z-index:14; }
+  .tile.local.expanded .flipFab,
+  #grid[data-remotes="0"] .tile.local .flipFab,
+  .tile.local:not(.pip) .flipFab {
+    bottom:calc(108px + env(safe-area-inset-bottom));
+    inset-inline-start:16px; inset-inline-end:auto;
+    width:52px; height:52px; z-index:30; }
   .tile .empty { position:absolute; inset:0; z-index:1; display:flex; align-items:center; justify-content:center;
               background:radial-gradient(circle at 50% 42%, #141414, #000 72%); }
   .tile .empty span { width:96px; height:96px; border-radius:50%; border:3px solid var(--amber);
              background:rgba(255,184,77,.08); display:flex; align-items:center; justify-content:center;
              font-size:42px; font-weight:800; color:var(--amber); }
-  /* اسم همه‌ی کاشی‌ها پایین کاشی است، نه وسط و نه زیر آواتار؛
-     دکمه‌ی چرخش کنار اسم و سمت راست آن می‌نشیند (direction:ltr روی ردیف) */
+  /* اسم همه‌جا وسط کاشی است: ویدیو روشن پایینِ وسط، خاموش زیر آواتار */
   .tile .label { position:absolute; z-index:2; bottom:12px; left:50%; transform:translateX(-50%);
-                 display:flex; gap:8px; justify-content:center; direction:ltr;
-                 align-items:center; font-size:13px; max-width:calc(100% - 16px);
-                 white-space:nowrap; }
-  .tile .namePill { display:flex; gap:7px; align-items:center; min-width:0;
-                 background:rgba(0,0,0,.55); padding:5px 13px; border-radius:999px;
-                 direction:rtl; }
-  html[lang="en"] .tile .namePill { direction:ltr; }
-  .tile .nameText { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0;
-                 unicode-bidi:plaintext; }
-  .person .nm, #status, #toast span, .msg .who { unicode-bidi:plaintext; }
+                 display:flex; gap:7px; justify-content:center;
+                 align-items:center; background:rgba(0,0,0,.55); padding:5px 13px;
+                 border-radius:999px; font-size:13px; max-width:82%; white-space:nowrap;
+                 overflow:hidden; text-overflow:ellipsis; }
+  .tile .label span:last-child { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .tile:not(.pip):not(.pip-remote):has(.empty:not([style*="none"])) .label {
+                 top:calc(50% + 58px); bottom:auto; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
-  /* ردیف اسم کاشی خودی بلندتر است (دکمه‌ی چرخش)؛ پایین‌تر می‌نشیند تا
-     قرص اسم با اسم بقیه‌ی ردیف آخر هم‌خط شود */
-  .tile.last-row.local:not(.pip) .label { bottom:calc(96px + env(safe-area-inset-bottom)); }
-  #grid[data-cols="2"] .tile .label { max-width:calc(100% - 12px); }
+  .tile.last-row:has(.empty:not([style*="none"])) .label { bottom:auto; }
   #grid.spotlight .tile .label { bottom:12px; }
-  #grid.spotlight .tile.local:not(.spot) .label { bottom:6px; }
-  .tile.local.expanded .label { bottom:calc(104px + env(safe-area-inset-bottom));
-                 top:auto; max-width:calc(100% - 24px); }
+  #grid.spotlight .tile:has(.empty:not([style*="none"])) .label { bottom:auto; }
+  #grid[data-remotes="0"] .tile.local .label,
+  #grid[data-remotes="1"] .tile.local:not(.pip) .label { display:none; }
+  .tile.local.expanded .label { display:flex; bottom:calc(112px + env(safe-area-inset-bottom));
+                 top:auto; max-width:calc(100% - 160px); }
+  .tile.local.expanded:has(.empty:not([style*="none"])) .label {
+                 top:calc(50% + 58px); bottom:auto; }
   .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--amber); }
   .dot.on { background:#ffb84d; } .dot.off { background:var(--red); }
   .tile .badges { position:absolute; z-index:2; top:calc(66px + env(safe-area-inset-top)); inset-inline-start:12px;
@@ -2417,20 +4314,21 @@ const PAGE = `<!doctype html>
                pointer-events:none; animation:flyUp 2.4s ease-out forwards; }
   @keyframes flyUp { 0%{transform:translate(-50%,0) scale(.6);opacity:0}
                      15%{opacity:1} 100%{transform:translate(-50%,-46vh) scale(1.25);opacity:0} }
-  #waiting { position:fixed; z-index:14; inset-inline:0; bottom:calc(156px + env(safe-area-inset-bottom));
+  #waiting { position:fixed; z-index:14; inset-inline:0; bottom:calc(112px + env(safe-area-inset-bottom));
               display:none; justify-content:center; pointer-events:none; }
   #waiting span { background:rgba(10,10,10,.78); border:1px solid #2a2a2a; border-radius:999px;
               padding:9px 18px; font-size:13.5px; color:#e8e8e8; }
-  #toast { position:fixed; z-index:60; inset-inline:0; bottom:calc(172px + env(safe-area-inset-bottom));
+  #toast { position:fixed; z-index:60; inset-inline:0; bottom:calc(108px + env(safe-area-inset-bottom));
               display:flex; justify-content:center; pointer-events:none; padding:0 18px;
               opacity:0; transform:translateY(8px); transition:opacity .25s, transform .25s; }
   #toast.show { opacity:1; transform:none; }
-  body.approve-open #toast { bottom:calc(286px + env(safe-area-inset-bottom)); }
-  body:has(.sheetWrap:not([hidden])) #toast { bottom:auto;
-              top:calc(74px + env(safe-area-inset-top)); }
+  /* وقتی نوار واکنش یا قرص «منتظر بقیه‌ایم» باز است، toast بالای آن‌ها
+     می‌نشیند تا رویشان نیفتد. */
+  body:has(#reactBar.show) #toast, body.waiting #toast {
+              bottom:calc(164px + env(safe-area-inset-bottom)); }
   #toast span { background:rgba(16,16,16,.92); border:1px solid #333; border-radius:16px;
               padding:11px 18px; font-size:13.5px; line-height:1.8; text-align:center;
-              max-width:min(520px, calc(100vw - 124px)); box-shadow:0 10px 32px rgba(0,0,0,.6); }
+              max-width:520px; box-shadow:0 10px 32px rgba(0,0,0,.6); }
   #controls { display:none; position:fixed; z-index:25; inset-inline:0;
               bottom:calc(16px + env(safe-area-inset-bottom)); margin:0 auto;
               gap:6px; justify-content:center; align-items:center;
@@ -2447,6 +4345,18 @@ const PAGE = `<!doctype html>
   #controls button.off small { color:#ff8a7a; }
   #controls button.off .icon-on { display:none; }
   #controls button.off .icon-off { display:block; }
+  /* نوار کنترل با شش دکمه‌ی 54px و gap و padding جمعاً 380px است؛ زیر
+     عرض 396px از max-width بیرون می‌زد و دکمه‌های کناری از قرص بیرون
+     می‌افتادند. در گوشی باریک‌تر دکمه‌ها کمی کوچک می‌شوند تا کل نوار
+     داخل قرص و صفحه بماند. */
+  @media (max-width:395px) {
+    #controls { gap:5px; padding:8px 10px; }
+    #controls button { width:50px; height:50px; }
+  }
+  @media (max-width:362px) {
+    #controls { gap:4px; padding:8px 9px; }
+    #controls button { width:48px; height:48px; }
+  }
   #leaveBtn { background:var(--red) !important; color:#2b0a06 !important; }
   #leaveBtn small { color:#2b0a06 !important; font-weight:800; }
   .unread { position:absolute; top:-2px; inset-inline-end:-2px; min-width:20px; height:20px;
@@ -2493,6 +4403,14 @@ const PAGE = `<!doctype html>
   .msg .txt { font-size:14.5px; line-height:1.8; white-space:pre-wrap; word-break:break-word;
               unicode-bidi:plaintext; }
   #chatEmpty { color:var(--mist); text-align:center; margin:auto; font-size:13.5px; line-height:1.9; }
+  #chatTargetRow { display:flex; gap:8px; align-items:center; flex:none; padding-top:8px; }
+  #chatTargetRow label { color:var(--mist); font-size:12.5px; font-weight:700; flex:none; }
+  #chatTarget { margin:0; flex:1; min-width:0; height:42px; border-radius:999px;
+                background:rgba(18,18,18,.82); border:1px solid rgba(255,255,255,.16);
+                color:var(--foam); font-size:13px; font-weight:700; font-family:inherit;
+                padding:0 14px; }
+  .msg.dm { border-color:rgba(255,184,77,.65); background:rgba(255,184,77,.08); }
+  .msg.dm.me { background:rgba(255,184,77,.2); }
   #chatRow { display:flex; gap:8px; align-items:center; flex:none; padding-top:8px; }
   #chatInput { margin:0; flex:1; min-width:0; }
   #chatSend { background:var(--amber); color:var(--amber-ink); font-weight:800; border-radius:14px;
@@ -2518,6 +4436,12 @@ const PAGE = `<!doctype html>
                    font-size:12.5px; font-weight:700; flex:none; }
   .person button.transfer { background:rgba(255,184,77,.1); color:var(--amber);
                    border:1px solid rgba(255,184,77,.5); }
+  /* در عرض 360 با برچسب و دو دکمه‌ی میزبان، برای اسم فقط ~30px می‌ماند
+     و عملاً خوانده نمی‌شد؛ اسم یک خط کامل می‌گیرد و بقیه زیرش می‌روند. */
+  @media (max-width:380px) {
+    .person { flex-wrap:wrap; }
+    .person .nm { flex:1 1 100%; }
+  }
   .stepper { display:flex; align-items:center; justify-content:space-between; gap:10px;
              width:100%; padding:10px 14px; border-radius:16px; background:#181818;
              border:1px solid var(--line); font-size:15px; font-weight:700; }
@@ -2526,26 +4450,19 @@ const PAGE = `<!doctype html>
              font-size:20px; font-weight:800; background:#232323; color:var(--amber); }
   .stepper .ctl b { min-width:22px; text-align:center; color:var(--amber); font-size:17px; }
   .sectLabel { text-align:start; color:var(--mist); font-size:12.5px; font-weight:700; margin:16px 2px 8px; }
-  #e2eeBadge { position:fixed; z-index:21; top:calc(56px + env(safe-area-inset-top));
-               inset-inline-start:16px; border-radius:999px; padding:5px 13px;
-               font-size:12px; font-weight:800; background:rgba(10,10,10,.78);
-               border:1px solid rgba(255,255,255,.2); color:var(--mist); pointer-events:none; }
-  #e2eeBadge.on { color:#7be495; border-color:rgba(123,228,149,.6); }
-  #e2eeBadge.plain { color:#ff8a7a; border-color:rgba(255,138,122,.65); }
-  #e2eeBadge.wait { color:var(--amber); border-color:rgba(255,184,77,.6); }
-  #verifyCode { color:var(--mist); font-size:12.5px; margin-top:10px; direction:ltr; }
-  /* نشان مصرف ماه: همیشه بالای صفحه، فقط برای میزبان */
-  #usageBadge { position:fixed; z-index:21; top:calc(98px + env(safe-area-inset-top));
+  #verifyCode, #chatVerifyCode { color:var(--mist); font-size:12.5px; margin-top:10px; direction:ltr; }
+  #verifyCode b, #chatVerifyCode b { color:var(--amber); letter-spacing:1px; font-size:14px; }
+  .verifyConfirmBtn { padding:6px 12px; font-size:12.5px; font-weight:700;
+    color:var(--amber); border:1px solid rgba(245,176,65,.6); background:transparent; }
+  .tile .badge.plain { border-color:rgba(255,107,94,.7); color:#ff8a7a; }
+  .person .tag.plain { color:#ff8a7a; border-color:rgba(255,107,94,.6); }
+  /* نشان مصرف دائمی: فقط مالک/مدیر داده‌اش را از سرور می‌گیرد */
+  #usageBadge { position:fixed; z-index:21; top:calc(64px + env(safe-area-inset-top));
                inset-inline-start:16px; max-width:min(80vw, 330px); border-radius:16px;
-               padding:7px 12px 9px; padding-inline-end:52px; font-size:12px;
-               font-weight:700; line-height:1.7;
+               padding:7px 12px 9px; font-size:12px; font-weight:700; line-height:1.7;
                background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.55);
-               color:var(--foam); backdrop-filter:blur(6px); }
-  #usageBadge .uHide { position:absolute; top:2px; inset-inline-end:2px; width:40px;
-               height:40px; min-width:40px; min-height:40px; border-radius:50%; padding:11px; background:transparent;
-               color:var(--mist); display:flex; align-items:center; justify-content:center; }
-  #usageBadge .uHide svg { width:100%; height:100%; }
-  #usageBadge .uHide:active { background:rgba(255,255,255,.14); color:var(--foam); }
+               color:var(--foam); pointer-events:none; backdrop-filter:blur(6px); }
+  body.chatonly #usageBadge { top:calc(116px + env(safe-area-inset-top)); }
   #usageBadge[hidden] { display:none; }
   #usageBadge .uTitle { color:var(--amber); font-weight:800; }
   #usageBadge .uDetail { color:var(--mist); font-weight:600; font-size:11.5px; }
@@ -2555,68 +4472,65 @@ const PAGE = `<!doctype html>
   #usageBadge.warn { border-color:rgba(255,107,94,.8); }
   #usageBadge.warn .uTitle { color:#ff8a7a; }
   #usageBadge.warn .uFill { background:var(--red); }
-  #approveCard { position:fixed; z-index:55; inset-inline:16px;
-                 bottom:calc(96px + env(safe-area-inset-bottom));
-                 max-width:430px; margin:0 auto; background:#141414;
-                 border:1.5px solid var(--amber); border-radius:22px;
-                 padding:16px 18px; box-shadow:0 16px 44px rgba(0,0,0,.75);
-                 animation:sheetUp .28s cubic-bezier(.2,.9,.3,1); }
-  #approveCard[hidden] { display:none; }
-  #approveCard .who { font-size:16px; font-weight:800; margin-bottom:4px; }
-  #approveCard .sub { color:var(--mist); font-size:13px; line-height:1.8; margin-bottom:12px; }
-  #approveCard .row { display:flex; gap:9px; }
-  #approveCard button { flex:1; padding:14px; border-radius:16px; font-size:15px; font-weight:800; }
-  #approveYes { background:var(--amber); color:var(--amber-ink); }
-  #approveNo { background:#3a1512; color:#ff8a7a; }
-  .spinner { width:44px; height:44px; margin:6px auto 14px; border-radius:50%;
-             border:4px solid rgba(255,184,77,.25); border-top-color:var(--amber);
-             animation:spin 0.9s linear infinite; }
-  @keyframes spin { to { transform:rotate(360deg); } }
-  @media (max-width:380px) {
-    #controls { gap:4px; padding:7px 8px; max-width:calc(100vw - 8px); }
-    #controls button { width:46px; height:46px; min-width:44px; min-height:44px; }
-    #controls button svg { width:20px; height:20px; }
-    #controls button small { font-size:9px; }
-  }
-  @media (orientation:landscape) and (max-height:500px) {
-    #lobbyBar { max-height:calc(100dvh - 76px); overflow-y:auto; gap:7px;
-                bottom:calc(8px + env(safe-area-inset-bottom)); padding-bottom:2px; }
-    #lobbyToggles button { padding:8px; }
-    #lobbyFlipBtn { width:42px; height:42px; }
-    button.primary { padding:11px; }
-    #controls button { width:48px; height:48px; min-width:44px; min-height:44px; }
-    .tile.last-row .label { bottom:calc(88px + env(safe-area-inset-bottom)); }
-    .tile.last-row.local:not(.pip) .label { bottom:calc(82px + env(safe-area-inset-bottom)); }
-    #grid.spotlight .tile:not(.spot) .label { bottom:6px; }
-  }
+  body.chatonly #usageBadge { top:calc(118px + env(safe-area-inset-top)); inset-inline-start:50%; transform:translateX(50%); width:min(430px, calc(100vw - 32px)); max-width:none; text-align:center; }
+  html[dir="ltr"] body.chatonly #usageBadge { transform:translateX(-50%); }
+  /* کارت مصرف در تماس (top:64، گوشه‌ی شروع) دقیقاً روی نشان‌های تایل
+     ردیف اول (top:66، همان گوشه: 🔐/⚠️/✋) می‌افتاد و پنهانشان می‌کرد؛
+     وقتی کارت هست نشان‌های ردیف اول زیر کارت می‌روند. کارت ~68px
+     ارتفاع دارد و کفش ~132 است، پس 142 حاشیه‌ی امن دارد. */
+  body.hasUsage #grid:not(.spotlight) .tile.first-row .badges,
+  body.hasUsage #grid.spotlight .tile.spot .badges,
+  body.hasUsage .tile.local.expanded .badges {
+               top:calc(142px + env(safe-area-inset-top)); }
+  body.chatonly #chatSheet .sheet { padding-top:calc(216px + env(safe-area-inset-top)); }
+  body.chatonly #chatSheet h3 { display:none; }
+  #chatVerifyCode { text-align:center; line-height:2; margin:0 0 8px; overflow-wrap:anywhere; }
+  #chatVerifyCode .verifyConfirmBtn { margin-inline-start:8px; border-radius:999px; }
+  #passwordSheet { z-index:70; }
+  #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
 </head>
 <body>
 <header>
+  <button id="drawerBtn" type="button" data-i18n-aria="drawerLabel" aria-label="تنظیمات">☰</button>
   <div class="mark" aria-hidden="true"><i></i><i></i><i></i></div>
   <h1><span data-i18n="appName">خراس</span><small data-i18n="tagline">اتاق تماس گروهی خودمون</small></h1>
   <span id="status">آماده‌ای؟</span>
   <button id="langBtn" type="button" aria-label="Language">EN</button>
 </header>
-<main>
-  <section id="joinBox">
-    <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
-      <div id="previewEmpty"><span id="previewAvatar">؟</span></div></div>
-
-    <div id="lobbyBar">
-<button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
+<nav id="modeTabs" role="tablist">
+  <button type="button" id="tabCall" class="active" role="tab" aria-selected="true"><span data-i18n="tabCall">تماس</span></button>
+  <button type="button" id="tabChat" role="tab" aria-selected="false"><span data-i18n="tabChat">چت</span></button>
+</nav>
+<div id="drawer" hidden>
       <div id="lobbyToggles">
         <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
         <button type="button" id="lobbyCam"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
+        <button type="button" id="e2eeBtn"><span>🔐</span><span data-i18n="e2eeShort">رمزنگاری</span><span class="st" id="e2eeState"></span></button>
       </div>
-      <input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name">
-      <button class="primary" id="joinBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
-      <p id="roomHint"><button type="button" id="lobbySettingsBtn"><span data-i18n="roomSettings">تنظیمات اتاق</span></button></p>
-      <div id="joinByCode">
-        <input id="codeInput" data-i18n-ph="codePh" placeholder="کد اتاق یا لینک دعوت" maxlength="300" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr">
-        <button type="button" id="codeJoinBtn"><span data-i18n="joinByCode">ورود با کد</span></button>
+      <div id="drawerRow"><button type="button" id="lobbySettingsBtn"><span data-i18n="roomSettings">تنظیمات اتاق</span></button></div>
+      <div id="e2eeStatus" style="text-align:center;font-size:12.5px;color:var(--mist)"></div>
+</div>
+<main>
+  <section id="joinBox">
+    <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
+      <div id="previewEmpty"></div>
+      <div id="identityOverlay"><img id="profilePhoto" alt="" hidden><span id="previewAvatar">؟</span><input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name"></div></div>
+
+    <div id="lobbyBar">
+<button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button class="primary" id="joinBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
+      <div id="roomCodeRow2" style="display:none;gap:9px">
+        <input id="roomCodeInput" data-i18n-ph="roomCodePh" placeholder="کد اتاق دیگه‌ای داری؟" maxlength="200" autocomplete="off" autocapitalize="characters">
+        <button type="button" id="roomCodeBtn"><span data-i18n="roomCodeGo">برو به اون اتاق</span></button>
       </div>
-      <p id="codeError" role="alert" hidden></p>
+      <p id="roomHint"><button type="button" id="roomCodeToggle"><span data-i18n="roomCodeOther">اتاق دیگه‌ای؟</span></button></p>
+    </div>
+    <div id="loginBox" hidden>
+      <h2 data-i18n="loginTitle">ورود با تلگرام</h2>
+      <p data-i18n="loginHint">این اتاق فقط برای افراد تأییدشده است. با تلگرام تأیید کن تا وارد شوی.</p>
+      <button type="button" class="primary" id="loginBtn"><span data-i18n="loginBtn">تأیید در تلگرام</span></button>
+      <div id="loginStatus"></div>
     </div>
   </section>
   <section id="grid" hidden></section>
@@ -2637,9 +4551,8 @@ const PAGE = `<!doctype html>
   <button type="button" data-emoji="🎉" aria-label="party">🎉</button>
   <button type="button" id="handBtn">✋ <span data-i18n="raiseHand">دست</span></button>
 </div></div>
-<div id="e2eeBadge" hidden></div>
-<div id="usageBadge" hidden role="status"></div>
 <div id="waiting"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span></div>
+<div id="usageBadge" hidden role="status"></div>
 <div id="toast" role="status"><span></span></div>
 <div id="shareSheet" class="sheetWrap" hidden>
   <div class="backdrop" id="shareBackdrop"></div>
@@ -2663,7 +4576,12 @@ const PAGE = `<!doctype html>
   <div class="sheet" role="dialog" aria-modal="true" data-i18n-aria="chat" aria-label="چت">
     <div class="handle"></div>
     <h3 data-i18n="chat">چت</h3>
+    <div id="chatVerifyCode"></div>
     <div id="chatList"><div id="chatEmpty" data-i18n="chatEmpty">هنوز پیامی نیست؛ اولین پیام رو تو بفرست.</div></div>
+    <div id="chatTargetRow">
+      <label for="chatTarget" data-i18n="chatTo">گیرنده</label>
+      <select id="chatTarget" data-i18n-aria="chatTo" aria-label="گیرنده"></select>
+    </div>
     <div id="chatRow">
       <input id="chatInput" data-i18n-ph="chatPh" placeholder="پیامت رو بنویس…" maxlength="500" autocomplete="off">
       <button id="chatSend" data-i18n="send">بفرست</button>
@@ -2680,13 +4598,13 @@ const PAGE = `<!doctype html>
       <button id="shareBtn"><span data-i18n="share">لینک اتاق</span></button>
       <button id="screenBtn"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
       <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
-      <button id="usageToggleBtn" hidden><span data-i18n="usageBadgeLabel">نشان مصرف</span><span class="st" id="usageToggleState"></span></button>
+      <button id="e2eeCallBtn"><span>🔐 <span data-i18n="e2eeShort">رمزنگاری</span></span><span class="st" id="e2eeCallState"></span></button>
       <button id="lockBtn" hidden><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
       <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
     </div>
+    <div id="verifyCode"></div>
     <div class="sectLabel" data-i18n="people">شرکت‌کننده‌ها</div>
     <div id="peopleList"></div>
-    <div id="verifyCode"></div>
     <div class="actions" style="margin-top:14px">
       <button id="closeMoreBtn" class="ghost"><span data-i18n="close">بستن</span></button>
     </div>
@@ -2701,86 +4619,69 @@ const PAGE = `<!doctype html>
     <div class="actions">
       <button id="setLockBtn"><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
       <button id="setChatBtn"><span data-i18n="chatSetting">چت</span><span class="st" id="setChatState"></span></button>
-      <button id="setE2eeBtn"><span data-i18n="e2eeSetting">رمزنگاری سرتاسری</span><span class="st" id="setE2eeState"></span></button>
-      <input id="roomPasswordInput" type="password" data-i18n-ph="roomPasswordPh"
-             placeholder="رمز اتاق (اختیاری)" maxlength="64" autocomplete="off">
-      <div class="stepper" id="roomTypeRow"><span data-i18n="roomType">نوع اتاق</span>
-        <span class="ctl">
-          <button type="button" id="typePrivate" style="width:auto;border-radius:999px;padding:8px 14px;font-size:13px"></button>
-          <button type="button" id="typePublic" style="width:auto;border-radius:999px;padding:8px 14px;font-size:13px"></button>
-        </span>
-      </div>
       <div class="stepper"><span data-i18n="maxPeople">حداکثر نفرات</span>
         <span class="ctl"><button type="button" id="maxMinus" aria-label="-">−</button><b id="maxVal">8</b><button type="button" id="maxPlus" aria-label="+">+</button></span>
       </div>
+      <input id="roomPasswordInput" type="password" data-i18n-ph="roomPasswordPh"
+             placeholder="رمز اتاق (اختیاری؛ دست‌کم ۸ نویسه؛ خالی یعنی بدون رمز)" maxlength="64"
+             autocomplete="new-password">
+      <button id="setPasswordBtn"><span data-i18n="setPassword">ذخیره‌ی رمز اتاق</span><span class="st" id="passwordState"></span></button>
       <button id="closeSettingsBtn" class="ghost"><span data-i18n="close">بستن</span></button>
     </div>
   </div>
 </div>
-<div id="approveCard" hidden role="alertdialog" aria-live="assertive">
-  <div class="who" id="approveWho"></div>
-  <div class="sub" id="approveSub"></div>
-  <div class="row">
-    <button type="button" id="approveYes"><span data-i18n="approveYes">تأیید و ورود</span></button>
-    <button type="button" id="approveNo"><span data-i18n="approveNo">رد</span></button>
-  </div>
-</div>
 <div id="passwordSheet" class="sheetWrap" hidden>
-  <div class="backdrop"></div>
+  <div class="backdrop" id="passwordBackdrop"></div>
   <div class="sheet" role="alertdialog" aria-modal="true" data-i18n-aria="passwordTitle" aria-label="رمز اتاق">
     <div class="handle"></div>
     <h3 data-i18n="passwordTitle">🔑 این اتاق رمز داره</h3>
     <p class="hint" id="passwordHint"></p>
     <input id="passwordInput" type="password" data-i18n-ph="passwordPh"
-           placeholder="رمز اتاق" maxlength="64" autocomplete="off">
-    <div class="actions" style="margin-top:12px">
+           placeholder="رمز اتاق رو وارد کن" maxlength="64" autocomplete="current-password">
+    <div class="actions">
       <button id="passwordGo" class="amber"><span data-i18n="passwordGo">ورود با رمز</span></button>
-      <button id="passwordCancel" class="ghost"><span data-i18n="pendingCancel">لغو و برگشت</span></button>
+      <button id="passwordCancel" class="ghost"><span data-i18n="close">بستن</span></button>
     </div>
   </div>
 </div>
-<div id="pendingSheet" class="sheetWrap" hidden>
-  <div class="backdrop"></div>
-  <div class="sheet" role="alertdialog" aria-modal="true" data-i18n-aria="pendingTitle" aria-label="منتظر تأیید میزبان">
-    <div class="handle"></div>
-    <div class="spinner" aria-hidden="true"></div>
-    <h3 data-i18n="pendingTitle">منتظر تأیید میزبانیم…</h3>
-    <p class="hint" id="pendingText"></p>
-    <div class="actions">
-      <button id="pendingCancel" class="ghost"><span data-i18n="pendingCancel">لغو و برگشت</span></button>
-    </div>
-  </div>
-</div>
-<div id="e2eeWarnSheet" class="sheetWrap" hidden>
-  <div class="backdrop"></div>
-  <div class="sheet" role="alertdialog" aria-modal="true" data-i18n-aria="e2eeWarnTitle" aria-label="هشدار رمزنگاری">
-    <div class="handle"></div>
-    <h3 data-i18n="e2eeWarnTitle">⚠️ بدون رمزنگاری سرتاسری؟</h3>
-    <p class="hint" id="e2eeWarnText"></p>
-    <div class="actions">
-      <button id="e2eeWarnContinue"><span data-i18n="e2eeWarnContinue">می‌دونم؛ بدون رمزنگاری ادامه بده</span></button>
-      <button id="e2eeWarnCancel" class="amber"><span data-i18n="e2eeWarnCancel">نه، وارد نمی‌شم</span></button>
-    </div>
-  </div>
-</div>
-<script src="/e2ee-core.js"></script>
 <script>
 "use strict";
+${EPOCH_CRYPTO_SRC}
 var $ = function (id) { return document.getElementById(id); };
 var STRINGS = {
   fa: {
     title: "خراس — اتاق تماس گروهی", appName: "خراس", tagline: "اتاق تماس گروهی خودمون",
         namePh: "اسمت", joinBtn: "ورود به تماس", guest: "مهمان", you: "تو",
     roomCode: "کد اتاق", copyCode: "کپی کد اتاق", copied: "کپی شد",
-    joinByCode: "ورود با کد", codePh: "کد اتاق یا لینک دعوت",
-    codeInvalid: "این کد درست نیست؛ کد اتاق رو کامل وارد کن یا لینک دعوت رو بچسبون.",
-    codeSame: "الان توی همین اتاقی.",
+    roomCodePh: "کد اتاق دیگه‌ای داری؟", roomCodeGo: "برو به اون اتاق",
+    e2ee: "رمزنگاری سرتاسری صدا و تصویر", e2eeShort: "رمزنگاری", roomCodeOther: "اتاق دیگه‌ای؟", roomCodeSame: "الان توی همین اتاقی.", e2eeOn: "تأیید شد 🔐",
+    e2eeUnsupported: "رمزنگاری روی این مرورگر پشتیبانی نمی‌شود؛ ارسال بسته است ⚠️",
+    e2eeNoKey: "کلید دوره هنوز نرسیده؛ در حال وصل شدن…", e2eeOff: "حالت عادی ⚠️",
+    e2eeFailed: "خطای رمزنگاری؛ ارسال بسته است و باز فرستاده نمی‌شود ⚠️", chatTooLong: "پیام خیلی بلنده؛ کوتاه‌ترش کن.",
+    plainBadge: "⚠️ عادی", plainChat: "⚠️ باز", verifyCode: "کد تأیید اتاق", e2eeReady: "رمزنگاری روشن است",
+    e2eeActive: "رمزنگاری فعال 🔐", e2eeRotating: "در حال چرخش کلید…",
+    e2eeRotateLocked: "کلید تازه نرسید؛ ارسال چت و رسانه قفل است 🔒",
+    e2eeBrokenHint: "برای ادامه یا صفحه را تازه کن یا خودت حالت عادی را انتخاب کن.",
+    verifyHint: "با صدا با بقیه مقایسه کنید؛ یکی بود دکمه را بزنید",
+    verifyConfirmBtn: "مقایسه کردم، یکی است", verifyConfirmed: "تأیید شد 🔐",
+    drawerLabel: "تنظیمات",
+    plainPeerNote: "عضو عادی: چت و رسانه‌اش باز است و پیام‌های رمز‌شده را نمی‌بیند.",
+    plainSelfNote: "تو در حالت عادی هستی: چت و رسانه‌ات باز می‌رود و رمز‌شده‌ها را نمی‌بینی.",
+    dmTargetHold: "{name} رفت؛ ارسال متوقف شد. گیرنده را دوباره انتخاب کن تا پیام شخصی اشتباهی گروهی نشود.",
+    connGaveUp: "اتصال برقرار نشد؛ به لابی برگشتی. دوباره تلاش کن.",
+    loginOpenLink: "برای تأیید در تلگرام اینجا بزن",
+    roomCodeBad: "این کد اتاق درست نیست؛ کد ۱۲ حرفیه.",
     mic: "میکروفون", camera: "دوربین", share: "لینک اتاق", leave: "قطع تماس",
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
     moreShort: "بیشتر", leaveShort: "قطع",
     chat: "چت", reactions: "واکنش", more: "بیشتر", raiseHand: "دست",
     chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", chatPh: "پیامت رو بنویس…", send: "بفرست",
     chatRate: "خیلی تند پیام می‌فرستی؛ یه کم صبر کن.",
+    chatTo: "گیرنده", chatEveryone: "همه", dmBadge: "🔒 شخصی",
+    dmTo: "شما ← {name}", dmFrom: "{name} ← شما",
+    dmUnavailable: "پیام شخصی فقط وقتی ممکن است که رمزنگاری برای هر دو نفر روشن باشد.",
+    dmPeerLeft: "{name} رفت؛ گیرنده روی «همه» برگشت.",
+    dmGone: "گیرنده دیگر در اتاق نیست؛ پیام شخصی فرستاده نشد.",
     waiting: "منتظر بقیه‌ایم؛ لینک اتاق رو بفرست",
     inCall: "{n} نفر در تماس", waitingShort: "منتظر بقیه‌ایم؛ لینک رو بفرست",
     connFailed: "اتصال به مرکز تماس برقرار نشد؛ اینترنت رو چک کن و صفحه رو تازه کن.",
@@ -2797,9 +4698,6 @@ var STRINGS = {
     roomFull: "اتاق پره؛ حداکثر {max} نفر.",
     roomLockedJoin: "اتاق قفله؛ میزبان ورود تازه رو بسته.",
     usageCap: "سقف مصرف رایگان این ماه تموم شده؛ تماس تازه فعلاً ممکن نیست.",
-    usageTitle: "مصرف این ماه: {percent}٪",
-    usageDetail: "{minutes} از {capMinutes} دقیقه · حدود {gb} از {capGb} گیگ",
-    usageBadgeLabel: "نشان مصرف", usageHide: "پنهان کردن نشان مصرف",
     kicked: "میزبان تو رو از اتاق بیرون کرد.",
     openingCam: "در حال باز کردن دوربین…", openingMic: "در حال باز کردن میکروفون…",
     publishFailed: "تصویرت باز شد ولی فرستادنش به بقیه نشد؛ صفحه رو تازه کن.",
@@ -2828,66 +4726,69 @@ var STRINGS = {
     youAreHost: "تو میزبانی؛ می‌تونی اتاق رو قفل کنی یا کسی رو بیرون کنی.",
     handUpMsg: "{name} دستش رو بلند کرد.", handDownMsg: "{name} دستش رو پایین آورد.",
     peerJoined: "{name} وارد شد.", peerLeft: "{name} رفت.",
-    e2eeSetting: "رمزنگاری سرتاسری",
-    e2eeOnBadge: "🔒 رمزنگاری سرتاسری روشنه",
-    e2eeOffBadge: "بدون رمزنگاری سرتاسری",
-    e2eePlainBadge: "⚠️ بدون رمزنگاری سرتاسری",
-    e2eeWaitBadge: "🔒 در حال آماده‌کردن کلید…",
-    e2eeWarnTitle: "⚠️ بدون رمزنگاری سرتاسری؟",
-    e2eeWarnUnsupported: "مرورگرت رمزنگاری سرتاسری رو پشتیبانی نمی‌کنه؛ اگه ادامه بدی صدا، تصویر و چتت برای کلادفلر خوانا می‌مونه، بقیه نشان «بدون رمزنگاری» رو می‌بینن و صدا و تصویر و چت رمزنگاری‌شده‌ی بقیه رو هم درست نمی‌شنوی، نمی‌بینی و نمی‌خونی. با مرورگر تازه وارد بشی قفل‌دار می‌شه.",
-    e2eeWarnNoKey: "این اتاق رمزنگاری سرتاسری داره ولی کلیدش رو نداری؛ کد تنها کافی نیست و لینک کامل دعوت لازم داره. اگه ادامه بدی بدون رمزنگاری وارد می‌شی، بقیه نشانش رو می‌بینن و صدا و تصویر و چت رمزنگاری‌شده‌ی بقیه رو درست نمی‌شنوی، نمی‌بینی و نمی‌خونی.",
-    e2eeWarnContinue: "می‌دونم؛ بدون رمزنگاری ادامه بده",
-    e2eeWarnCancel: "نه، وارد نمی‌شم",
-    e2eeFailed: "رمزنگاری خراب شد؛ ارسال قطع شد تا چیزی باز فرستاده نشه.",
-    e2eeChatLocked: "🔒 پیام رمزنگاری‌شده (کلیدش رو نداری)",
-    e2eeChatWaitKey: "کلید رمزنگاری هنوز آماده نیست؛ یه لحظه صبر کن.",
-    e2eeCodeWarn: "کد کپی شد؛ ولی برای اتاق رمزنگاری‌شده لینک کامل لازم داره، کد تنها کافی نیست.",
-    verifyCode: "کد تأیید اتاق",
-    pendingTitle: "منتظر تأیید میزبانیم…",
-    pendingText: "میزبان باید ورودت رو تأیید کنه؛ بعدش کلید رمزنگاری فقط برای گوشی خودت فرستاده می‌شه.",
-    pendingCancel: "لغو و برگشت",
-    approveWho: "{name} می‌خواد وارد اتاق رمزنگاری‌شده بشه",
-    approveSub: "با تأیید، کلید اتاق فقط برای گوشی اون فرستاده می‌شه.",
-    approveSubPlain: "مرورگرش رمزنگاری رو پشتیبانی نمی‌کنه؛ بدون رمزنگاری وارد می‌شه و نشانش برای همه میاد.",
-    approveQueue: " ({n} نفر در صف)",
-    approveYes: "تأیید و ورود", approveNo: "رد",
-    rejectedMsg: "میزبان ورودت رو تأیید نکرد.",
-    approvalTimeout: "میزبان جواب نداد؛ دوباره تلاش کن.",
-    joinRequestToast: "درخواست ورود تازه داری.",
-    roomType: "نوع اتاق", typePrivate: "🔒 خصوصی", typePublic: "🔓 عمومی",
-    typePrivateHint: "خصوصی: هر تازه‌وارد تأیید میزبان می‌خواهد.",
-    typePublicHint: "عمومی: هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود؛ رمزنگاری همچنان روشن است.",
-    e2eePublicBadge: "🔓 عمومی · رمزنگاری سرتاسری روشنه",
-    roomPasswordPh: "رمز اتاق (اختیاری؛ خالی یعنی بدون رمز)",
-    passwordPh: "رمز اتاق رو وارد کن",
-    passwordTitle: "🔑 این اتاق رمز داره",
+    tabCall: "تماس", tabChat: "چت", peerJoinedChat: "{name} به چت پیوست.",
+    chatOffJoin: "چت این اتاق خاموش است؛ میزبان باید از تنظیمات اتاق روشنش کند.",
+    chatOnlyBadge: "💬 چت", chatConnecting: "در حال ورود به چت…",
+    loginTitle: "ورود با تلگرام",
+    loginHint: "این اتاق فقط برای افراد تأییدشده است. با تلگرام تأیید کن تا وارد شوی.",
+    loginBtn: "تأیید در تلگرام", loginWaiting: "منتظر تأیید در تلگرام…",
+    loginPending: "درخواستت فرستاده شد؛ منتظر تأیید مدیر…",
+    loginExpired: "کد ورود منقضی شد؛ دوباره تلاش کن.",
+    loginFailed: "ورود نشد؛ اینترنت را چک کن و دوباره تلاش کن.",
+    banned: "دسترسی‌ات به این اتاق قطع شده است.",
+    usageWarn: "مصرف رایگان این ماه به {pct}٪ رسیده است.",
+    chatNoKey: "کلید رمزنگاری هنوز نرسیده؛ چند لحظه صبر کن.",
+    chatLocked: "🔒 پیام رمز‌شده",
+    bannedPeople: "بن‌شده‌ها", unban: "رفع بن",
+    usageTitle: "مصرف این ماه: {percent}٪",
+    usageDetail: "{units} از {capUnits} واحد · حدود {gb} از {capGb} گیگ",
+    roomPasswordPh: "رمز اتاق (اختیاری؛ دست‌کم ۸ نویسه؛ خالی یعنی بدون رمز)",
+    setPassword: "ذخیره‌ی رمز اتاق", passwordOn: "رمز دارد", passwordOff: "بدون رمز",
+    passwordPh: "رمز اتاق رو وارد کن", passwordTitle: "🔑 این اتاق رمز داره",
     passwordHint: "رمز رو از میزبان بگیر و وارد کن.",
     passwordWrong: "رمز اشتباهه؛ دوباره تلاش کن.",
     passwordRate: "تلاش‌های اشتباه زیاد شد؛ چند دقیقه صبر کن.",
-    passwordGo: "ورود با رمز",
-    passwordSaved: "رمز اتاق ذخیره شد.",
-    passwordTooShort: "رمز اتاق باید دست‌کم ۴ حرف باشد.",
-    hostLeftMsg: "میزبان رفت و اتاق بسته شد؛ دوباره تلاش کن.",
-    bannedMsg: "میزبان تو رو از این اتاق بیرون کرده و برگشت ممکن نیست.",
-    approveBlocked: "الان نمی‌شود تأیید کرد؛ اتاق پر یا قفل است یا سقف مصرف تمام شده.",
-    plainRejected: "وسط تماس نمی‌شود بدون رمزنگاری شد؛ برای ادامه‌ی باز باید دوباره وارد شوی.",
-    chatTooLong: "پیام برای ارسال رمزنگاری‌شده خیلی بلنده؛ کوتاه‌ترش کن.",
-    plainChatBadge: "⚠️ بدون رمزنگاری",
-    passwordChangedPending: "رمز اتاق عوض شد؛ با رمز تازه دوباره وارد شو.",
+    passwordGo: "ورود با رمز", passwordSaved: "رمز اتاق ذخیره شد.",
+    passwordRemoved: "رمز اتاق حذف شد.",
+    passwordTooShort: "رمز اتاق باید دست‌کم ۸ نویسه باشد.",
+    passwordTooLong: "رمز اتاق خیلی بلنده؛ حداکثر ۶۴ نویسه.",
+    passwordChanged: "رمز اتاق عوض شد؛ با رمز تازه دوباره وارد شو.",
+    passwordBroken: "رمز این اتاق خراب شده؛ مالک باید از تنظیمات درستش کند.",
+    rateLimited: "خیلی تند داری می‌زنی؛ یه کم صبر کن.",
   },
   en: {
     title: "Khras — group call room", appName: "Khras", tagline: "Our own group call room",
         namePh: "Your name", joinBtn: "Join call", guest: "Guest", you: "you",
-    roomCode: "Room code", copyCode: "Copy room code", copied: "Copied",
-    joinByCode: "Join by code", codePh: "Room code or invite link",
-    codeInvalid: "That code is not valid; enter the full room code or paste the invite link.",
-    codeSame: "You are already in this room.",
+    roomCode: "Room code", roomCodePh: "Have another room code?", roomCodeGo: "Go to that room",
+    e2ee: "End-to-end encrypted audio & video", e2eeShort: "Encryption", roomCodeOther: "Another room?", roomCodeSame: "You are already in this room.", e2eeOn: "Verified 🔐",
+    e2eeUnsupported: "Encryption is not supported in this browser; sending is blocked ⚠️",
+    e2eeNoKey: "Epoch key not received yet; connecting…", e2eeOff: "Normal mode ⚠️",
+    e2eeFailed: "Encryption error; sending is blocked, nothing goes out in the clear ⚠️",
+    plainBadge: "⚠️ Normal", plainChat: "⚠️ open", verifyCode: "Room verification code", e2eeReady: "Encryption is on",
+    e2eeActive: "Encryption active 🔐", e2eeRotating: "Rotating keys…",
+    e2eeRotateLocked: "New key has not arrived; chat and media sending is locked 🔒",
+    e2eeBrokenHint: "Refresh the page, or explicitly choose normal mode to continue.",
+    verifyHint: "Compare aloud with the others; if it matches, tap the button",
+    verifyConfirmBtn: "I compared it; it matches", verifyConfirmed: "Verified 🔐",
+    drawerLabel: "Settings",
+    plainPeerNote: "Normal-mode member: their chat and media are in the clear and they cannot see encrypted messages.",
+    plainSelfNote: "You are in normal mode: your chat and media go out in the clear and you cannot see encrypted messages.",
+    dmTargetHold: "{name} left; sending is paused. Choose the recipient again so a private message does not go to everyone by mistake.",
+    connGaveUp: "Could not connect; you are back in the lobby. Try again.",
+    chatTooLong: "Message too long; make it shorter.",
+    loginOpenLink: "Tap here to confirm in Telegram",
+    roomCodeBad: "That room code is not valid; codes are 12 characters.", copyCode: "Copy room code", copied: "Copied",
     mic: "Microphone", camera: "Camera", share: "Room link", leave: "Leave call",
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
     moreShort: "More", leaveShort: "Leave",
     chat: "Chat", reactions: "Reactions", more: "More", raiseHand: "Hand",
     chatEmpty: "No messages yet — send the first one.", chatPh: "Type a message…", send: "Send",
     chatRate: "You are sending too fast; wait a moment.",
+    chatTo: "To", chatEveryone: "Everyone", dmBadge: "🔒 Private",
+    dmTo: "You → {name}", dmFrom: "{name} → you",
+    dmUnavailable: "Private messages need encryption on for both people.",
+    dmPeerLeft: "{name} left; recipient reset to Everyone.",
+    dmGone: "That person is no longer in the room; private message not sent.",
     waiting: "Waiting for the others — send them the room link",
     inCall: "{n} people in the call", waitingShort: "Waiting for the others — send the link",
     connFailed: "Could not connect to the call center; check your internet and refresh the page.",
@@ -2904,9 +4805,6 @@ var STRINGS = {
     roomFull: "The room is full; maximum {max} people.",
     roomLockedJoin: "The room is locked; the host closed new joins.",
     usageCap: "This month's free usage cap is reached; new calls are not possible right now.",
-    usageTitle: "Usage this month: {percent}%",
-    usageDetail: "{minutes} of {capMinutes} min · ~{gb} of {capGb} GB",
-    usageBadgeLabel: "Usage badge", usageHide: "Hide usage badge",
     kicked: "The host removed you from the room.",
     openingCam: "Opening camera…", openingMic: "Opening microphone…",
     publishFailed: "Your video opened but sending it to the others failed; refresh the page.",
@@ -2935,56 +4833,46 @@ var STRINGS = {
     youAreHost: "You are the host; you can lock the room or remove someone.",
     handUpMsg: "{name} raised a hand.", handDownMsg: "{name} lowered their hand.",
     peerJoined: "{name} joined.", peerLeft: "{name} left.",
-    e2eeSetting: "End-to-end encryption",
-    e2eeOnBadge: "🔒 End-to-end encrypted",
-    e2eeOffBadge: "No end-to-end encryption",
-    e2eePlainBadge: "⚠️ No end-to-end encryption",
-    e2eeWaitBadge: "🔒 Preparing encryption key…",
-    e2eeWarnTitle: "⚠️ Continue without encryption?",
-    e2eeWarnUnsupported: "Your browser does not support end-to-end encryption; if you continue, your audio, video and chat stay readable to Cloudflare, everyone sees the no-encryption badge, and you will not properly hear, see, or read the encrypted peers. Use an up-to-date browser to be encrypted.",
-    e2eeWarnNoKey: "This room is end-to-end encrypted but you do not have its key; the code alone is not enough, you need the full invite link. If you continue you join unencrypted, everyone sees the badge, and you will not properly hear, see, or read the encrypted peers.",
-    e2eeWarnContinue: "I understand; continue unencrypted",
-    e2eeWarnCancel: "No, do not join",
-    e2eeFailed: "Encryption failed; sending stopped so nothing goes out unencrypted.",
-    e2eeChatLocked: "🔒 Encrypted message (you do not have its key)",
-    e2eeChatWaitKey: "The encryption key is not ready yet; wait a moment.",
-    e2eeCodeWarn: "Code copied; but an encrypted room needs the full link, the code alone is not enough.",
-    verifyCode: "Room verification code",
-    pendingTitle: "Waiting for host approval…",
-    pendingText: "The host must approve your entry; then the encryption key is sent only to your phone.",
-    pendingCancel: "Cancel and go back",
-    approveWho: "{name} wants to join the encrypted room",
-    approveSub: "On approval, the room key is sent only to their phone.",
-    approveSubPlain: "Their browser does not support encryption; they join unencrypted and everyone sees the badge.",
-    approveQueue: " ({n} in queue)",
-    approveYes: "Approve and let in", approveNo: "Reject",
-    rejectedMsg: "The host did not approve your entry.",
-    approvalTimeout: "The host did not answer; try again.",
-    joinRequestToast: "You have a new join request.",
-    roomType: "Room type", typePrivate: "🔒 Private", typePublic: "🔓 Public",
-    typePrivateHint: "Private: every newcomer needs host approval.",
-    typePublicHint: "Public: anyone with the link or code joins directly; encryption stays on.",
-    e2eePublicBadge: "🔓 Public · End-to-end encrypted",
-    roomPasswordPh: "Room password (optional; empty = none)",
-    passwordPh: "Enter the room password",
-    passwordTitle: "🔑 This room has a password",
+    tabCall: "Call", tabChat: "Chat", peerJoinedChat: "{name} joined the chat.",
+    chatOffJoin: "Chat is off in this room; the host must turn it on in room settings.",
+    chatOnlyBadge: "💬 Chat", chatConnecting: "Joining the chat…",
+    loginTitle: "Sign in with Telegram",
+    loginHint: "This room is only for approved people. Confirm with Telegram to enter.",
+    loginBtn: "Confirm in Telegram", loginWaiting: "Waiting for Telegram confirmation…",
+    loginPending: "Request sent; waiting for admin approval…",
+    loginExpired: "The login code expired; try again.",
+    loginFailed: "Sign-in failed; check your internet and try again.",
+    banned: "Your access to this room has been removed.",
+    usageWarn: "This month's free usage is at {pct}%.",
+    chatNoKey: "Encryption key not received yet; wait a moment.",
+    chatLocked: "🔒 Encrypted message",
+    bannedPeople: "Banned", unban: "Unban",
+    usageTitle: "Usage this month: {percent}%",
+    usageDetail: "{units} of {capUnits} units · ~{gb} of {capGb} GB",
+    roomPasswordPh: "Room password (optional; at least 8 characters; empty = none)",
+    setPassword: "Save room password", passwordOn: "Password set", passwordOff: "No password",
+    passwordPh: "Enter the room password", passwordTitle: "🔑 This room has a password",
     passwordHint: "Get the password from the host and enter it.",
     passwordWrong: "Wrong password; try again.",
     passwordRate: "Too many wrong attempts; wait a few minutes.",
-    passwordGo: "Join with password",
-    passwordSaved: "Room password saved.",
-    passwordTooShort: "The room password must be at least 4 characters.",
-    hostLeftMsg: "The host left and the room closed; please try again.",
-    bannedMsg: "The host removed you from this room and rejoining is not possible.",
-    approveBlocked: "Cannot approve right now; the room is full or locked, or the usage cap is reached.",
-    plainRejected: "You cannot switch to unencrypted mid-call; rejoin to continue unencrypted.",
-    chatTooLong: "That message is too long to send encrypted; please shorten it.",
-    plainChatBadge: "⚠️ unencrypted",
-    passwordChangedPending: "The room password changed; rejoin with the new password.",
+    passwordGo: "Join with password", passwordSaved: "Room password saved.",
+    passwordRemoved: "Room password removed.",
+    passwordTooShort: "The room password must be at least 8 characters.",
+    passwordTooLong: "The room password is too long; maximum 64 characters.",
+    passwordChanged: "The room password changed; join again with the new password.",
+    passwordBroken: "This room's password is broken; the owner must fix it in settings.",
+    rateLimited: "You are tapping too fast; wait a moment.",
   }
 };
 var lang = "fa";
 try { if (localStorage.getItem("tamas-lang") === "en") lang = "en"; } catch (e) {}
+// پاک‌سازی اسم در کلاینت هم هست (سرور هم پاک می‌کند): نویسه‌های کنترلی و
+// bidi حذف می‌شوند تا اسم رابط را جابه‌جا نکند.
+function cleanName(raw, maxLen) {
+  return String(raw || "")
+    .replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]/g, "")
+    .replace(/\\s+/g, " ").trim().slice(0, maxLen || 24).trim();
+}
 function t(key, vars) {
   var text = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.fa[key] || key;
   if (vars) for (var k in vars) text = text.split("{" + k + "}").join(vars[k]);
@@ -3008,29 +4896,63 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-aria]").forEach(function (el) { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
   $("langBtn").textContent = lang === "fa" ? "EN" : "فا";
     renderRoomChip(false);
-  document.querySelectorAll(".msg.me .who").forEach(function (el) { el.textContent = t("you"); });
+  document.querySelectorAll(".msg .who").forEach(function (el) {
+    if (typeof renderWho === "function") renderWho(el);
+  });
+  var localLabel = document.querySelector(".tile.local .labelText");
+  if (localLabel && typeof myName !== "undefined" && myName)
+    localLabel.textContent = myName + " (" + t("you") + ")";
+  if (typeof renderPeople === "function" &&
+      typeof joinedRoom !== "undefined" && joinedRoom) renderPeople();
   if (typeof peers !== "undefined" && typeof setBadges === "function")
     peers.forEach(function (entry) { setBadges(entry); });
   syncMore();
+  if (typeof renderUsage === "function") renderUsage();
+  if (typeof syncSettingsSheet === "function") syncSettingsSheet();
   if (typeof syncButtons === "function" && document.body.classList.contains("incall")) syncButtons();
   if (typeof syncLobby === "function") syncLobby();
-  if (typeof syncE2eeBadge === "function") syncE2eeBadge();
-  if (typeof renderUsage === "function") renderUsage();
-  if (typeof renderApproveQueue === "function" && typeof approveQueue !== "undefined")
-    renderApproveQueue(approveQueue);
+  if (typeof epochKeys !== "undefined" && epochKeys) { syncE2ee(); updateVerifyCode(); }
   if (typeof syncAvatar === "function") syncAvatar();
-  if (typeof peers !== "undefined" && peers && typeof renderPeople === "function") renderPeople();
-  if (typeof syncSettingsSheet === "function") syncSettingsSheet();
-  if (typeof updateVerifyCode === "function") updateVerifyCode();
+  if (typeof syncChatTargets === "function") syncChatTargets(false);
 }
 var params = new URLSearchParams(location.search);
 var room = params.get("room");
+function b64urlFromBytes(bytes) {
+  var bin = "";
+  bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\\+/g, "-").replace(/\\\//g, "_").replace(/=+$/, "");
+}
+function bytesFromB64url(str) {
+  var b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  var bin = atob(b64), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+// مهاجرت از کلید لینک: ورود با کد تنها کافی است و کلید دوره‌ای جای #k= را
+// گرفته است. اگر لینک قدیمی #k= داشته باشد، فقط برای خواندن تاریخچه‌ی قدیمی
+// در حافظه نگه داشته و از نشانی پاک می‌شود؛ پیام تازه هرگز با آن رمز نمی‌شود.
+var legacyChatKeyStr = null;
+var hashMatch = /(?:^#|&)k=([A-Za-z0-9_-]{43})(?:&|$)/.exec(location.hash || "");
+if (hashMatch) legacyChatKeyStr = hashMatch[1];
 if (!room || !/^[A-Za-z0-9-]{10,32}$/.test(room)) {
   var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", code = "";
   var rnd = new Uint32Array(12); crypto.getRandomValues(rnd);
   for (var i = 0; i < 12; i++) code += chars[rnd[i] % chars.length];
   room = code;
-  history.replaceState(null, "", "?room=" + room);
+}
+if (location.hash) history.replaceState(null, "", "?room=" + room);
+function roomLink() {
+  return location.origin + location.pathname + "?room=" + room;
+}
+var legacyChatKeyPromise = null;
+function getLegacyChatKey() {
+  if (!legacyChatKeyStr) return Promise.resolve(null);
+  if (!legacyChatKeyPromise) {
+    legacyChatKeyPromise = crypto.subtle.importKey("raw", bytesFromB64url(legacyChatKeyStr),
+      { name: "AES-GCM" }, false, ["decrypt"]).catch(function () { return null; });
+  }
+  return legacyChatKeyPromise;
 }
 $("roomHint").insertAdjacentHTML("afterbegin",
   '<button type="button" class="chip" id="roomChip"></button>');
@@ -3051,64 +4973,19 @@ $("roomChip").addEventListener("click", function () {
     var ta = document.createElement("textarea");
     ta.value = room; ta.style.position = "fixed"; ta.style.opacity = "0";
     document.body.appendChild(ta); ta.select();
-    var copied = false;
-    try { copied = document.execCommand("copy"); } catch (e) {}
+    try { document.execCommand("copy"); done(); } catch (e) {}
     ta.remove();
-    if (copied) done(); else prompt(t("roomCode"), room);
   }
-});
-/* ورود با کد: کد تنها یا لینک کامل دعوت پذیرفته می‌شود */
-function extractRoomCode(raw) {
-  var text = (raw || "").trim();
-  if (!text) return null;
-  var m = text.match(/[?&]room=([A-Za-z0-9-]{10,32})/);
-  if (m) return { code: m[1] };
-  var parts = text.split(/\s+/).filter(Boolean);
-  var compact = parts[0] || "";
-  if (!/^[A-Za-z0-9-]{10,32}$/.test(compact)) return null;
-  /* کدهای ساخته‌شده با حرف بزرگ‌اند؛ تایپ با حرف کوچک هم همان اتاق است */
-  var code = /[A-Z]/.test(compact) ? compact : compact.toUpperCase();
-  return { code: code };
-}
-function joinByCode() {
-  var input = $("codeInput"), err = $("codeError");
-  var found = extractRoomCode(input.value);
-  var code = found && found.code;
-  if (!code || code === room) {
-    err.textContent = t(code ? "codeSame" : "codeInvalid");
-    err.hidden = false;
-    input.classList.add("invalid");
-    input.setAttribute("aria-invalid", "true");
-    input.focus();
-    return;
-  }
-  var n = $("name").value.trim();
-  if (n) { try { localStorage.setItem("tamas-name", n); } catch (e) {} }
-  location.href = location.pathname + "?room=" + encodeURIComponent(code);
-}
-$("codeJoinBtn").addEventListener("click", joinByCode);
-$("codeInput").addEventListener("keydown", function (e) {
-  if (e.key === "Enter") { e.preventDefault(); joinByCode(); }
-});
-$("codeInput").addEventListener("input", function () {
-  $("codeError").hidden = true;
-  $("codeInput").classList.remove("invalid");
-  $("codeInput").removeAttribute("aria-invalid");
 });
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
-function cleanName(raw) {
-  return String(raw || "")
-    .replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]/g, "")
-    .trim().slice(0, 24).trim();
-}
-function syncAvatar() { var n = cleanName($("name").value);
+function syncAvatar() { var n = cleanName($("name").value, 24);
   $("previewAvatar").textContent = n ? n[0] : (lang === "en" ? "?" : "؟"); }
 $("name").addEventListener("input", syncAvatar);
 syncAvatar();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(function () {});
 }
-var ws = null, myId = null, myToken = null, myName = "", myJoinedAt = 0;
+var ws = null, myId = null, myToken = null, myName = "";
 var localStream = null, localEmpty = null, localVideo = null, localTile = null;
 var screenStream = null, screenTile = null;
 var pc = null, sessionId = null;
@@ -3117,53 +4994,22 @@ var midOwner = new Map();
 var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
-var usageInfo = null;
-var usageHidden = false;
-try { usageHidden = localStorage.getItem("khras-usage-hidden") === "1"; } catch (e) {}
-function setUsageHidden(v) {
-  usageHidden = !!v;
-  try { localStorage.setItem("khras-usage-hidden", usageHidden ? "1" : "0"); } catch (e) {}
-  renderUsage(); syncMore();
-}
-function fmtNum(n) {
-  try { return Number(n).toLocaleString(lang === "fa" ? "fa-IR" : "en-US",
-    { maximumFractionDigits: 1 }); } catch (e) { return String(n); }
-}
-function renderUsage() {
-  var badge = $("usageBadge");
-  if (!badge) return;
-  var show = !!(isHost && usageInfo && !usageHidden && document.body.classList.contains("incall"));
-  badge.hidden = !show;
-  if (!show) return;
-  var u = usageInfo;
-  badge.textContent = "";
-  var title = document.createElement("div"); title.className = "uTitle";
-  title.textContent = t("usageTitle", { percent: fmtNum(u.percent) });
-  var detail = document.createElement("div"); detail.className = "uDetail";
-  detail.textContent = t("usageDetail", { minutes: fmtNum(u.minutes),
-    capMinutes: fmtNum(u.capMinutes), gb: fmtNum(u.estGb), capGb: fmtNum(u.capGb) });
-  var bar = document.createElement("div"); bar.className = "uBar";
-  var fill = document.createElement("div"); fill.className = "uFill";
-  fill.style.width = Math.min(100, Math.max(0, Number(u.percent) || 0)) + "%";
-  bar.appendChild(fill);
-  var hideBtn = document.createElement("button");
-  hideBtn.type = "button"; hideBtn.className = "uHide";
-  hideBtn.setAttribute("aria-label", t("usageHide"));
-  hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-  hideBtn.onclick = function () { setUsageHidden(true); };
-  badge.appendChild(title); badge.appendChild(detail); badge.appendChild(bar);
-  badge.appendChild(hideBtn);
-  badge.classList.toggle("warn", Number(u.percent) >= 85);
-}
-var presetSettings = { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
-var lobbyPassword = "";
-var roomSettings = { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
+var presetSettings = { locked: false, maxPeers: 8, chatOn: true, hasPassword: false };
+var roomSettings = { locked: false, maxPeers: 8, chatOn: true, hasPassword: false };
+var usageInfo = null; // فقط مالک/مدیر از سرور می‌گیرد
+var lobbyPassword = ""; // فقط در حافظه؛ هرگز ذخیره نمی‌شود
+var awaitingPassword = false;
 var settingsMode = "lobby";
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
 var lobbyMicOn = true, lobbyCamOn = true, micPublish = true, camPublish = true;
 var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false;
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
+var connecting = false, welcomed = false, reconnectAttempts = 0;
+var enteringChat = false, joiningCall = false;
+var entryBusy = false, entryToken = 0; // قفل ورود مشترک تماس و چت
+var chatOnly = false, lobbyRestore = null;
 var unread = 0;
+var me = null, bannedUsers = [];
 var toastTimer = null;
 var pipPos = null, selfExpanded = false, pipWidth = 104;
 function pipMinW(){return 72;} function pipMaxW(){return Math.max(120, Math.min(220, Math.floor(innerWidth*0.58)));}
@@ -3172,8 +5018,8 @@ function clampPip(tile) {
   if (!tile || !pipPos) return;
   var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
   /* جا برای اسم زیر کاشی و دکمه‌ی چرخش گوشه‌ی بیرونی رزرو می‌شود */
-  pipPos.x = Math.min(Math.max(58, pipPos.x), Math.max(58, innerWidth - w - 58));
-  pipPos.y = Math.min(Math.max(72, pipPos.y), Math.max(72, innerHeight - h - 156));
+  pipPos.x = Math.min(Math.max(44, pipPos.x), Math.max(44, innerWidth - w - 44));
+  pipPos.y = Math.min(Math.max(72, pipPos.y), Math.max(72, innerHeight - h - 64));
   tile.style.left = pipPos.x + "px"; tile.style.top = pipPos.y + "px";
   tile.style.right = "auto"; tile.style.bottom = "auto";
 }
@@ -3195,7 +5041,6 @@ function attachPip(tile, isLocal) {
   });
   var pointers = new Map(), pinchStart = null;
   tile.addEventListener("pointerdown", function (e) {
-    if (e.target.closest("button")) return;
     var small0 = tile.classList.contains("pip") || tile.classList.contains("pip-remote");
     if (small0) {
       pointers.set(e.pointerId, {x:e.clientX,y:e.clientY});
@@ -3206,6 +5051,7 @@ function attachPip(tile, isLocal) {
     }
     var small = tile.classList.contains("pip") || tile.classList.contains("pip-remote");
     if (!small && !(isLocal && (selfExpanded || peers.size >= 3))) return;
+    if (e.target.closest("button")) return;
     var rect = tile.getBoundingClientRect();
     var startX = e.clientX, startY = e.clientY, origX = rect.left, origY = rect.top;
     var moved = false;
@@ -3235,9 +5081,9 @@ function attachPip(tile, isLocal) {
       tile.classList.remove("dragging");
       if (moved && pipPos) {
         var w = tile.offsetWidth || 104, h = tile.offsetHeight || 139;
-        if (pipPos.x < 96) pipPos.x = 58;
-        else if (pipPos.x > innerWidth - w - 96) pipPos.x = innerWidth - w - 58;
-        var dockTop = innerHeight - h - 200;
+        if (pipPos.x < 84) pipPos.x = 44;
+        else if (pipPos.x > innerWidth - w - 84) pipPos.x = innerWidth - w - 44;
+        var dockTop = innerHeight - h - 170;
         if (pipPos.y > dockTop - 40) pipPos.y = Math.max(72, dockTop);
         if (pipPos.y < 72) pipPos.y = 72;
         clampPip(tile);
@@ -3255,30 +5101,26 @@ addEventListener("resize", function () {
   var small = document.querySelector(".tile.pip, .tile.pip-remote");
   if (small) clampPip(small);
 });
-function setStatus(text, quiet) {
-  $("status").textContent = text;
-  if (!text) {
-    clearTimeout(toastTimer);
-    $("toast").classList.remove("show");
-    return;
-  }
-  if (quiet || !document.body.classList.contains("incall")) return;
+function showToast(text) {
+  if (!text) return;
   var toast = $("toast");
   toast.querySelector("span").textContent = text;
   toast.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function () { toast.classList.remove("show"); }, 4200);
 }
+function setStatus(text, quiet) {
+  $("status").textContent = text;
+  if (quiet || !text) return;
+  // در لابی #status پنهان است؛ toast همیشه دیده می‌شود تا خطای کد اتاق،
+  // دوربین و رمز بی‌صدا نماند.
+  showToast(text);
+}
 function layout() {
   var grid = $("grid"), remotes = peers.size;
   grid.dataset.remotes = remotes;
-  grid.classList.toggle("audio-only", !!audioOnly);
-  var spots = audioOnly ? [] :
-    Array.prototype.slice.call(grid.querySelectorAll(".tile.spot"));
-  var spot = spots[0] || null;
+  var spot = grid.querySelector(".tile.spot");
   grid.classList.toggle("spotlight", !!spot);
-  grid.style.gridTemplateRows = spot
-    ? "repeat(" + spots.length + ", minmax(0, 1fr)) 104px" : "";
   var inGrid = remotes >= 3 && !spot;
   grid.dataset.cols = inGrid ? "2" : "1";
   var swap = selfExpanded && remotes === 1 && !spot;
@@ -3292,11 +5134,11 @@ function layout() {
     if (swap) { applyPipSize(entry.tile); clampPip(entry.tile); } else clearPipPos(entry.tile);
   });
   if (localTile && localTile.classList.contains("pip")) { applyPipSize(localTile); clampPip(localTile); }
-  $("waiting").style.display =
-    (remotes === 0 && document.body.classList.contains("incall")) ? "flex" : "none";
+  var waitingAlone = remotes === 0 && document.body.classList.contains("incall");
+  $("waiting").style.display = waitingAlone ? "flex" : "none";
+  document.body.classList.toggle("waiting", waitingAlone);
   if (localTile) syncButtons();
-  var tiles = Array.prototype.slice.call(grid.querySelectorAll(
-    ".tile:not(.pip):not(.pip-remote):not(.spot)"));
+  var tiles = Array.prototype.slice.call(grid.querySelectorAll(".tile:not(.pip):not(.pip-remote)"));
   tiles.sort(function (a, b) {
     return (a.classList.contains("local") ? 1 : 0) - (b.classList.contains("local") ? 1 : 0);
   });
@@ -3304,6 +5146,7 @@ function layout() {
   tiles.forEach(function (tile, idx) {
     var lastRowStart = tiles.length - (tiles.length % cols || cols);
     tile.classList.toggle("last-row", !spot && idx >= lastRowStart);
+    tile.classList.toggle("first-row", idx < cols);
     tile.classList.toggle("span2", inGrid && tiles.length % 2 === 1 && idx === tiles.length - 1);
   });
 }
@@ -3333,9 +5176,9 @@ function makeTile(name, isLocal) {
   var badges = document.createElement("div"); badges.className = "badges";
   var label = document.createElement("div"); label.className = "label";
   var dot = document.createElement("span"); dot.className = "dot" + (isLocal ? " on" : "");
-  var text = document.createElement("span"); text.className = "nameText"; text.textContent = name;
-  var pill = document.createElement("span"); pill.className = "namePill";
-  pill.appendChild(dot); pill.appendChild(text); label.appendChild(pill);
+  var text = document.createElement("span"); text.className = "labelText";
+  text.textContent = name;
+  label.appendChild(dot); label.appendChild(text);
   tile.appendChild(empty); tile.appendChild(video); tile.appendChild(badges); tile.appendChild(label);
   if (isLocal) {
     var flip = document.createElement("button");
@@ -3343,38 +5186,46 @@ function makeTile(name, isLocal) {
     flip.setAttribute("aria-label", t("flipCam")); flip.title = t("flipCam");
     flip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg>';
     flip.onclick = function () { flipCamera(); };
-    label.appendChild(flip);
+    tile.appendChild(flip);
     tile.classList.toggle("rear", facing !== "user");
   }
   attachPip(tile, isLocal);
   $("grid").appendChild(tile);
-  return { tile: tile, video: video, dot: dot, empty: empty, badges: badges };
+  return { tile: tile, video: video, dot: dot, empty: empty, badges: badges,
+    labelText: text };
 }
 function setBadges(entry) {
   if (!entry || !entry.badges) return;
   entry.badges.textContent = "";
   var st = entry.state || {};
-  function badge(text) {
-    var b = document.createElement("span"); b.className = "badge"; b.textContent = text;
+  function badge(text, cls) {
+    var b = document.createElement("span");
+    b.className = "badge" + (cls ? " " + cls : ""); b.textContent = text;
     entry.badges.appendChild(b);
   }
+  if (entry.plain || st.plain) badge(t("plainBadge"), "plain");
+  else if (st.e2ee) badge("🔐");
   if (entry.handUp) badge(t("handBadge"));
   if (st.audioOnly) badge(t("audioOnlyBadge"));
   if (st.sharing) badge(t("sharingBadge"));
+  if (st.chatOnly) badge(t("chatOnlyBadge"));
 }
 function ensurePeer(peer) {
+  if (peer && peer.id && peer.name)
+    rosterNames.set(peer.id, cleanName(peer.name, 24) || t("guest"));
   var entry = peers.get(peer.id);
   if (!entry) {
-    var ui = makeTile(cleanName(peer.name) || peer.name, false);
-    entry = { id: peer.id, name: cleanName(peer.name) || peer.name, tile: ui.tile, video: ui.video, dot: ui.dot,
-              empty: ui.empty, badges: ui.badges, stream: new MediaStream(),
+    var cleanPeerName = cleanName(peer.name, 24) || t("guest");
+    var ui = makeTile(cleanPeerName, false);
+    entry = { id: peer.id, name: cleanPeerName, tile: ui.tile, video: ui.video, dot: ui.dot,
+              empty: ui.empty, badges: ui.badges, labelText: ui.labelText,
+              stream: new MediaStream(),
               screenStream: new MediaStream(), screenTile: null,
               subscribed: new Set(), state: peer.state || {}, handUp: !!peer.handUp,
-              joinedAt: peer.joinedAt || 0,
-              e2eePub: peer.e2eePub || null, e2eeSig: peer.e2eeSig || null,
-              e2eePlain: !!peer.e2eePlain, e2eeCapable: !!peer.e2eeCapable,
+              uid: peer.uid || null, pub: peer.pub || null, plain: !!peer.plain,
+              chatOnly: !!(peer.chatOnly || (peer.state && peer.state.chatOnly)),
+              joinedAt: peer.joinedAt || 0, host: !!peer.host,
               sessionId: peer.sessionId || null, tracks: peer.tracks || [] };
-    if (entry.e2eePlain) markPlainSender(entry.id);
     entry.video.srcObject = entry.stream;
     peers.set(peer.id, entry);
     setBadges(entry);
@@ -3382,15 +5233,60 @@ function ensurePeer(peer) {
     if (peer.sessionId) entry.sessionId = peer.sessionId;
     if (peer.tracks) entry.tracks = peer.tracks;
     if (peer.state) entry.state = peer.state;
+    if (peer.uid !== undefined) entry.uid = peer.uid;
+    if (peer.pub !== undefined) entry.pub = peer.pub;
+    if (peer.plain !== undefined) entry.plain = !!peer.plain;
+    if (peer.joinedAt !== undefined) entry.joinedAt = peer.joinedAt;
+    if (peer.host !== undefined) entry.host = !!peer.host;
     if (peer.handUp !== undefined) entry.handUp = !!peer.handUp;
-    if (peer.joinedAt) entry.joinedAt = peer.joinedAt;
-    if (peer.e2eePub) { entry.e2eePub = peer.e2eePub; entry.e2eeSig = peer.e2eeSig; }
-    if (peer.e2eePlain !== undefined) entry.e2eePlain = !!peer.e2eePlain;
-    if (peer.e2eeCapable !== undefined) entry.e2eeCapable = !!peer.e2eeCapable;
-    if (entry.e2eePlain) markPlainSender(entry.id);
+    if (peer.chatOnly !== undefined) entry.chatOnly = !!peer.chatOnly;
+    else if (peer.state && peer.state.chatOnly !== undefined)
+      entry.chatOnly = !!peer.state.chatOnly;
     setBadges(entry);
   }
+  refreshPeerLabels();
   return entry;
+}
+function displayNameFor(id) {
+  // نام تکراری سمت کلاینت متمایز می‌شود: علی · #1 / علی · #2 بر اساس
+  // ترتیب ورود و شناسه، تا DM و چت به نفر اشتباه نسبت داده نشود.
+  if (typeof peers === "undefined" || !peers) return t("guest");
+  var rows = [];
+  if (typeof myId !== "undefined" && myId)
+    rows.push({ id: myId, name: myName || t("guest"),
+      joinedAt: myJoinedAt || 0 });
+  peers.forEach(function (entry, peerId) {
+    rows.push({ id: peerId, name: entry.name,
+      joinedAt: entry.joinedAt || 0 });
+  });
+  var mine = null;
+  rows.forEach(function (r) { if (r.id === id) mine = r; });
+  if (!mine) return rosterNames.get(id) || t("guest");
+  var same = rows.filter(function (r) { return r.name === mine.name; });
+  if (same.length < 2) return mine.name;
+  same.sort(function (a, b) {
+    return (a.joinedAt - b.joinedAt) ||
+      (String(a.id) < String(b.id) ? -1 : 1);
+  });
+  var idx = same.findIndex(function (r) { return r.id === id; });
+  return mine.name + " · #" + (idx + 1);
+}
+function refreshPeerLabels() {
+  if (typeof peers === "undefined" || !peers) return;
+  peers.forEach(function (entry, id) {
+    var label = displayNameFor(id);
+    if (entry.labelText) entry.labelText.textContent = label;
+    if (entry.screenTile && entry.screenTile.labelText)
+      entry.screenTile.labelText.textContent =
+        label + " · " + t("sharingBadge");
+  });
+  document.querySelectorAll("#chatList .who").forEach(function (who) {
+    var otherId = who.dataset && who.dataset.otherId;
+    if (otherId && (otherId === myId || peers.has(otherId))) {
+      who.dataset.otherName = displayNameFor(otherId);
+      if (typeof renderWho === "function") renderWho(who);
+    }
+  });
 }
 function updateCount() {
   var n = peers.size + 1;
@@ -3405,15 +5301,10 @@ function watchAudio(stream, tile) {
     if (audioCtx.state === "suspended") audioCtx.resume().catch(function () {});
     var audioTracks = stream.getAudioTracks();
     if (!audioTracks.length) return;
-    analysers = analysers.filter(function (a) {
-      if (a.tile !== tile) return true;
-      try { a.src.disconnect(); } catch (e) {}
-      return false;
-    });
     var src = audioCtx.createMediaStreamSource(new MediaStream(audioTracks));
     var an = audioCtx.createAnalyser(); an.fftSize = 512;
     src.connect(an);
-    analysers.push({ an: an, src: src, tile: tile, data: new Uint8Array(an.fftSize) });
+    analysers.push({ an: an, tile: tile, data: new Uint8Array(an.fftSize) });
   } catch (e) {}
 }
 setInterval(function () {
@@ -3451,37 +5342,855 @@ function waitIceGathering() {
     setTimeout(done, 4000);
   });
 }
+
+/* --- رمزنگاری سرتاسری دوره‌ای (epoch) ---
+   هر مرورگر جفت‌کلید موقت ECDH P-256 می‌سازد (خصوصی غیرقابل‌استخراج و هرگز
+   از گوشی بیرون نمی‌رود). توزیع‌کننده — میزبان توانمند، وگرنه قدیمی‌ترین عضو
+   توانمند (کلید عمومی دارد و plain نیست؛ چت‌تنها هم می‌تواند) — با هر ورود،
+   خروج، بن/kick، واگذاری میزبانی و تغییر حالت عادی، کلید دوره‌ی تصادفی تازه
+   می‌سازد و برای هر عضو توانمند جدا با ECDH+HKDF رمز می‌کند؛ سرور فقط
+   ciphertext می‌بیند. تازه‌وارد کلید دوره‌های قبل را ندارد و تاریخچه‌ی قبل
+   از ورودش قفل می‌ماند؛ عضو رفته کلید دوره‌ی بعد را نمی‌گیرد.
+   رسانه: کلید جدا برای هر فرستنده و slot (صدا/دوربین/صفحه) با HKDF از کلید
+   دوره، شمارنده‌ی nonce یکتا و قالب احرازشده شامل epoch؛ بایت‌های شفاف کدک
+   (VP8/Opus) مثل قبل باز و احرازشده‌اند تا SFU مسیریابی کند.
+   fail-closed: عضو رمزنگاری‌شده بدون کلید دوره/transform فریم نمی‌فرستد و
+   فریم باز از فرستنده‌ی رمزنگاری‌شده دور انداخته می‌شود. حالت عادی فقط با
+   انتخاب صریح کاربر است و با بج ⚠️ برای همه مشخص است؛ خطای transform/VP8
+   ارسال را می‌بندد و بی‌صدا plain نمی‌کند. عضو عادی کلید دوره نمی‌گیرد،
+   چت/رسانه‌اش باز است و رمز‌شده‌ها را نمی‌بیند. چرخش مهلت دارد: کلید تازه
+   نرسد ارسال قفل و توزیع‌کننده‌ی جایگزین انتخاب می‌شود؛ فقط دوره‌ی جاری و
+   قبلیِ در حال گذار پذیرفته می‌شوند. */
+var e2eeSupported = typeof RTCRtpScriptTransform !== "undefined" && typeof Worker !== "undefined";
+var subtleOk = !!(window.crypto && crypto.subtle && crypto.subtle.generateKey);
+var e2eeOn = true; // پیش‌فرض روشن؛ plain فقط با انتخاب صریح کاربر است
+var e2eeWorker = null;
+var e2eeFailed = false;
+var identityTried = false;
+var myIdentity = null;      // { privateKey, pub } موقت همین صفحه
+var identityPromise = null;
+var myUid = null, myJoinedAt = 0;
+var epochKeys = new Map();  // فقط دوره‌ی جاری + قبلیِ در حال گذار
+var currentEpochId = null;
+var prevEpochId = null, prevEpochUntil = 0, epochPruneTimer = null;
+var epochSeqOut = 0;        // شماره‌ی ترتیبی توزیع من (ضد بازپخش)
+var epochGuard = KhrasEpoch.createReplayGuard();
+var seenMsgIds = KhrasEpoch.createSeenIds(2000);
+var rosterNames = new Map(); // id -> نام از فهرست اعضا (نه از خود پیام)
+var lastRotateSig = null, seenMembershipSig = null;
+var rotateTimer = null, rotateCheckTimer = null;
+var lastForceRotateAt = 0, lastEpochRequestAt = 0;
+var membershipChangedAt = 0, epochReceivedAt = 0;
+var rotationPending = false, rotationDeadline = 0, fallbackDoneLevel = 0;
+var rotationPendingSince = 0, rotationLockAt = 0;
+var lastPeerIds = new Set(), lastCapablePeerIds = new Set();
+var epochQueue = Promise.resolve(), epochGeneration = 0;
+var seenEpochHashes = new Map(); // epochId -> هش کلید دیده‌شده
+var currentEpochLevel = 0, currentEpochSig = null, currentEpochRh = null;
+var currentEpochFrom = null;
+var pendingDistribution = null; // توزیع من تا ack همه‌ی اعضا
+var senderMeta = new Map(), receiverMeta = new Map(); // transform هر فرستنده/گیرنده
+var verifiedSig = null, currentVerifySig = null, verifyToken = 0;
+var ROTATE_GRACE_MS = 6000;      // مهلت رسیدن کلید تازه بعد از تغییر عضویت
+var EPOCH_TRANSITION_MS = 10000; // عمر دوره‌ی قبلی برای فریم/پیام در راه
+function effectivePlain() {
+  // فقط انتخاب صریح کاربر plain است. خطای transform/VP8/هویت کاربر
+  // رمزنگاری‌روشن را بی‌صدا plain نمی‌کند؛ ارسال بسته می‌شود (e2eeBroken).
+  return !e2eeOn;
+}
+function e2eeBroken() {
+  return e2eeOn && (!subtleOk || e2eeFailed ||
+    (!chatOnly && !e2eeSupported) || (identityTried && !myIdentity));
+}
+function rotationOverdue() {
+  return rotationPending && Date.now() > rotationDeadline;
+}
+function rotationLocked() {
+  // حذف عضو قفل را فوری می‌کند؛ ورود تازه تا پایان مهلت فرصت چرخش دارد.
+  return rotationPending && rotationLockAt > 0 && Date.now() >= rotationLockAt;
+}
+function sendLocked() {
+  // قفل ارسال: خطای رمزنگاری یا نرسیدن کلید تازه تا پایان مهلت/حذف عضو.
+  return e2eeBroken() || rotationLocked();
+}
+function e2eeActive() {
+  return !effectivePlain() && !e2eeBroken() &&
+    currentEpochId !== null && epochKeys.has(currentEpochId) &&
+    !rotationLocked();
+}
+function isVerified() {
+  return !!(verifiedSig && currentVerifySig && verifiedSig === currentVerifySig);
+}
+function syncWorkerLocks() {
+  if (!e2eeWorker) return;
+  e2eeWorker.postMessage({ type: "plain-self", value: effectivePlain() });
+  e2eeWorker.postMessage({ type: "send-lock",
+    value: !effectivePlain() && sendLocked() });
+}
+function syncE2ee() {
+  var btn = $("e2eeBtn"); if (!btn) return;
+  var plain = effectivePlain();
+  var lobbyReady = !joinedRoom && !plain && !e2eeBroken();
+  btn.classList.toggle("active", e2eeActive() || lobbyReady);
+  $("e2eeState").textContent = (e2eeActive() || lobbyReady) ? t("on") : t("off");
+  // «تأیید شد» فقط بعد از تأیید صریح کاربر؛ پیش از آن برچسب خنثی است.
+  $("e2eeStatus").textContent = plain ? t("plainSelfNote")
+    : e2eeBroken() ? t((!subtleOk || (!chatOnly && !e2eeSupported))
+        ? "e2eeUnsupported" : "e2eeFailed") + " " + t("e2eeBrokenHint")
+    : rotationLocked() ? t("e2eeRotateLocked")
+    : rotationPending && joinedRoom ? t("e2eeRotating")
+    : e2eeActive() ? (isVerified() ? t("e2eeOn") : t("e2eeActive"))
+    : lobbyReady ? t("e2eeReady") : t("e2eeNoKey");
+  var callState = $("e2eeCallState");
+  if (callState) {
+    callState.textContent = (e2eeActive() || lobbyReady) ? t("on") : t("off");
+    $("e2eeCallBtn").classList.toggle("active", e2eeActive() || lobbyReady);
+  }
+  syncWorkerLocks();
+}
+function ensureIdentity() {
+  if (myIdentity) return Promise.resolve(myIdentity);
+  if (!subtleOk) { identityTried = true; syncE2ee(); return Promise.resolve(null); }
+  if (!identityPromise) {
+    identityPromise = KhrasEpoch.generateIdentity()
+      .then(function (id) { myIdentity = id; identityTried = true; syncE2ee(); return id; })
+      .catch(function () {
+        identityTried = true; e2eeFailed = true; syncE2ee(); return null;
+      });
+  }
+  return identityPromise;
+}
+function membersList() {
+  var list = [{
+    id: myId, uid: myUid, host: isHost, joinedAt: myJoinedAt,
+    pub: myIdentity ? myIdentity.pub : null, plain: effectivePlain(),
+    chatOnly: !!chatOnly,
+  }];
+  peers.forEach(function (entry, id) {
+    list.push({
+      id: id, uid: entry.uid || null, host: id === hostId,
+      joinedAt: entry.joinedAt || 0, pub: entry.pub || null,
+      plain: !!entry.plain,
+      chatOnly: !!(entry.chatOnly || (entry.state && entry.state.chatOnly)),
+    });
+  });
+  return list;
+}
+function enqueueEpochTask(fn) {
+  // بسته‌ها و چرخش‌ها سریال پردازش می‌شوند تا await رمزگشایی ترتیب
+  // دوره‌ها را برعکس نکند.
+  epochQueue = epochQueue.then(fn, fn).catch(function () {});
+  return epochQueue;
+}
+function rememberEpoch(epochId, hash) {
+  if (!hash) return;
+  seenEpochHashes.set(epochId >>> 0, hash);
+  while (seenEpochHashes.size > 128) {
+    var oldest = seenEpochHashes.keys().next().value;
+    if (oldest === currentEpochId) break;
+    seenEpochHashes.delete(oldest);
+  }
+}
+function cancelDistribution() {
+  if (pendingDistribution && pendingDistribution.timer)
+    clearTimeout(pendingDistribution.timer);
+  pendingDistribution = null;
+}
+function sendEpochAck(to, epochId, rh, level) {
+  if (ws && ws.readyState === 1 && to && to !== myId) {
+    ws.send(JSON.stringify({ type: "e2ee-ack", to: to,
+      epoch: epochId >>> 0, rh: rh || null, level: level || 0 }));
+  }
+}
+async function sendDistributionBundles(dist, onlyIds) {
+  var ctx = room + "|" + dist.rh;
+  var ids = onlyIds || Array.from(dist.unacked);
+  for (var i = 0; i < ids.length; i++) {
+    if (pendingDistribution !== dist) return;
+    var id = ids[i], pub = dist.targets.get(id);
+    if (!pub || !dist.unacked.has(id)) continue;
+    try {
+      var wrapped = await KhrasEpoch.wrapEpoch(
+        myIdentity.privateKey, pub, dist.epoch, dist.seq, myId, id,
+        dist.key, ctx);
+      if (pendingDistribution !== dist) return;
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({
+        type: "e2ee-epoch", to: id, epoch: dist.epoch, seq: dist.seq,
+        rh: dist.rh, level: dist.level, iv: wrapped.iv, ct: wrapped.ct }));
+    } catch (e) { /* تلاش بعدی ack همان عضو را دوباره می‌فرستد */ }
+  }
+}
+function scheduleDistributionRetry(dist) {
+  if (pendingDistribution !== dist || !dist.unacked.size) return;
+  if (dist.timer) clearTimeout(dist.timer);
+  dist.timer = setTimeout(function () {
+    if (pendingDistribution !== dist) return;
+    if (!joinedRoom || effectivePlain() ||
+        KhrasEpoch.membershipSig(membersList()) !== dist.sig) {
+      cancelDistribution(); scheduleRotation(); return;
+    }
+    // فقط بی‌ackها دوباره می‌گیرند؛ همان epoch/seq تا ack گم‌شده هم
+    // با بسته‌ی تکراریِ هم‌کلید دوباره ack شود.
+    sendDistributionBundles(dist);
+    dist.delay = Math.min(15000, Math.floor(dist.delay * 1.6) + 500);
+    scheduleDistributionRetry(dist);
+  }, dist.delay);
+}
+function startDistribution(dist) {
+  cancelDistribution();
+  if (!dist.unacked.size) return Promise.resolve();
+  pendingDistribution = dist;
+  var sent = sendDistributionBundles(dist);
+  scheduleDistributionRetry(dist);
+  return sent;
+}
+function handleEpochAck(msg) {
+  var dist = pendingDistribution;
+  if (!dist || !msg || msg.rh !== dist.rh) return;
+  if ((msg.epoch >>> 0) === dist.epoch) {
+    dist.unacked.delete(msg.from);
+    if (!dist.unacked.size) cancelDistribution();
+    return;
+  }
+  // ack دوره‌ی دیگری برای همان roster یعنی توزیع من supersede شده؛
+  // دیگر بسته‌ی کهنه را تکرار نمی‌کنم و اگر کلید تازه را ندارم می‌خواهم.
+  cancelDistribution();
+  if (currentEpochId !== (msg.epoch >>> 0)) requestEpochSoon();
+}
+function nextEpochSeq() {
+  if (epochSeqOut >= KhrasEpoch.MAX_EPOCH_SEQ) {
+    e2eeFailed = true; syncE2ee(); sendState();
+    return null;
+  }
+  return ++epochSeqOut;
+}
+async function resendCurrentEpoch(targetIds) {
+  // درخواست بازیابی با کلید جاری همان roster پاسخ داده می‌شود، نه چرخش
+  // تازه‌ای که سطح پایین‌ترش گروه را دوباره دوپاره کند.
+  if (!joinedRoom || !myId || effectivePlain() || !myIdentity) return;
+  var members = membersList();
+  var sig = KhrasEpoch.membershipSig(members);
+  if (currentEpochId === null || currentEpochSig !== sig ||
+      !epochKeys.has(currentEpochId)) return;
+  var targets = new Map(), unacked = new Set();
+  members.forEach(function (m) {
+    if (m.id === myId || !KhrasEpoch.capable(m)) return;
+    if (targetIds && targetIds.indexOf(m.id) === -1) return;
+    targets.set(m.id, m.pub); unacked.add(m.id);
+  });
+  if (!unacked.size) return;
+  if (pendingDistribution && pendingDistribution.epoch === currentEpochId &&
+      pendingDistribution.sig === sig) {
+    unacked.forEach(function (id) {
+      pendingDistribution.unacked.add(id);
+      pendingDistribution.targets.set(id, targets.get(id));
+    });
+    await sendDistributionBundles(pendingDistribution, Array.from(unacked));
+    scheduleDistributionRetry(pendingDistribution);
+    return;
+  }
+  var seq = nextEpochSeq();
+  if (seq === null) return;
+  await startDistribution({
+    epoch: currentEpochId, key: epochKeys.get(currentEpochId), seq: seq,
+    rh: currentEpochRh, sig: sig, level: currentEpochLevel,
+    targets: targets, unacked: unacked, timer: null, delay: 2000,
+  });
+}
+function syncPlainSenders() {
+  if (!e2eeWorker) return;
+  peers.forEach(function (entry, id) {
+    e2eeWorker.postMessage({ type: "plain-sender", id: id, plain: !!entry.plain });
+  });
+}
+async function updateVerifyCode() {
+  var els = [$("verifyCode"), $("chatVerifyCode")];
+  var token = ++verifyToken;
+  if (!joinedRoom || !myId) {
+    currentVerifySig = null;
+    els.forEach(function (el) { if (el) el.textContent = ""; });
+    return;
+  }
+  var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
+  if (effectivePlain() || !epochKey || rotationPending) {
+    // پیش از رسیدن کلید دوره‌ی همین roster کد و راهنمای مقایسه نمی‌آید؛
+    // کدِ بی‌کلید یا کلید roster قبلی قابل مقایسه نیست.
+    currentVerifySig = null;
+    var waiting = effectivePlain() ? t("plainSelfNote")
+      : rotationPending ? t("e2eeRotating") : t("e2eeNoKey");
+    els.forEach(function (el) { if (el) el.textContent = waiting; });
+    syncE2ee();
+    return;
+  }
+  try {
+    var members = membersList();
+    var code = await KhrasEpoch.verifyCode(members, room, epochKey);
+    var sig = room + "|" + (await KhrasEpoch.rosterHash(members)) + "|" +
+      (await KhrasEpoch.epochKeyHash(epochKey)) + "|" + currentEpochId;
+    if (token !== verifyToken) return; // نتیجه‌ی کهنه‌ی roster/دوره‌ی قبل
+    currentVerifySig = sig;
+    var verified = isVerified();
+    els.forEach(function (el) {
+      if (!el) return;
+      el.textContent = "";
+      el.appendChild(document.createTextNode(t("verifyCode") + ": "));
+      var b = document.createElement("b"); b.textContent = code;
+      el.appendChild(b);
+      el.appendChild(document.createTextNode(" · " +
+        (verified ? t("verifyConfirmed") : t("verifyHint"))));
+      if (!verified) {
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "verifyConfirmBtn";
+        btn.textContent = t("verifyConfirmBtn");
+        btn.onclick = function () {
+          // تأیید صریح همین roster+دوره؛ با تغییر هرکدام دوباره لازم است.
+          verifiedSig = currentVerifySig;
+          syncE2ee(); updateVerifyCode();
+        };
+        el.appendChild(document.createTextNode(" "));
+        el.appendChild(btn);
+      }
+    });
+    syncE2ee();
+  } catch (e) {}
+}
+function pruneEpochs() {
+  // فقط جاری + قبلیِ در حال گذار؛ بقیه از حافظه و کش worker پاک می‌شوند.
+  var keep = new Set();
+  if (currentEpochId !== null) keep.add(currentEpochId);
+  if (prevEpochId !== null && Date.now() < prevEpochUntil) keep.add(prevEpochId);
+  epochKeys.forEach(function (v, k) { if (!keep.has(k)) epochKeys.delete(k); });
+  if (prevEpochId !== null && !keep.has(prevEpochId)) prevEpochId = null;
+  if (e2eeWorker) e2eeWorker.postMessage(
+    { type: "epochs-keep", keep: Array.from(keep) });
+}
+function setEpoch(epochId, keyBytes, meta) {
+  var next = epochId >>> 0;
+  if (currentEpochId !== null && currentEpochId !== next &&
+      epochKeys.has(currentEpochId)) {
+    prevEpochId = currentEpochId;
+    prevEpochUntil = Date.now() + EPOCH_TRANSITION_MS;
+  }
+  epochKeys.set(next, keyBytes);
+  currentEpochId = next;
+  if (meta) {
+    currentEpochLevel = meta.level || 0;
+    currentEpochSig = meta.sig || null;
+    currentEpochRh = meta.rh || null;
+    currentEpochFrom = meta.from || null;
+    rememberEpoch(next, meta.hash);
+  }
+  epochReceivedAt = Date.now();
+  rotationPending = false; rotationDeadline = 0; rotationLockAt = 0;
+  rotationPendingSince = 0; fallbackDoneLevel = 0;
+  pruneEpochs();
+  if (epochPruneTimer) clearTimeout(epochPruneTimer);
+  if (prevEpochId !== null) {
+    epochPruneTimer = setTimeout(function () {
+      prevEpochId = null; pruneEpochs(); updateVerifyCode();
+    }, EPOCH_TRANSITION_MS + 50);
+  }
+  if (e2eeWorker) e2eeWorker.postMessage({
+    type: "epoch", epoch: currentEpochId, key: KhrasEpoch.b64u(keyBytes) });
+  syncE2ee(); sendState(); retryLockedChat(); updateVerifyCode();
+}
+function dropEpochs() {
+  epochGeneration += 1;
+  cancelDistribution();
+  epochKeys.clear();
+  currentEpochId = null; prevEpochId = null; prevEpochUntil = 0;
+  currentEpochLevel = 0; currentEpochSig = null; currentEpochRh = null;
+  currentEpochFrom = null;
+  lastRotateSig = null; seenMembershipSig = null;
+  rotationPending = false; rotationDeadline = 0; rotationLockAt = 0;
+  rotationPendingSince = 0; fallbackDoneLevel = 0;
+  verifiedSig = null; currentVerifySig = null;
+  if (epochPruneTimer) { clearTimeout(epochPruneTimer); epochPruneTimer = null; }
+  if (rotateCheckTimer) { clearInterval(rotateCheckTimer); rotateCheckTimer = null; }
+  if (e2eeWorker) e2eeWorker.postMessage({ type: "clear-epochs" });
+  syncE2ee();
+}
+function rotateEpoch(force, skip) {
+  return enqueueEpochTask(function () { return rotateEpochInner(force, skip); });
+}
+async function rotateEpochInner(force, skip) {
+  if (!joinedRoom || !myId || effectivePlain() || !myIdentity || e2eeBroken()) return;
+  var members = membersList();
+  var now = Date.now();
+  var level = skip !== undefined ? Math.max(0, Math.floor(skip))
+    : rotationOverdue()
+      ? 1 + Math.floor((now - rotationDeadline) / ROTATE_GRACE_MS) : 0;
+  if (KhrasEpoch.pickDistributor(members, level) !== myId) return;
+  if (level && !rotationOverdue() && currentEpochId !== null &&
+      currentEpochSig === KhrasEpoch.membershipSig(members)) return;
+  var sig = KhrasEpoch.membershipSig(members);
+  if (!force && sig === lastRotateSig && currentEpochId !== null &&
+      !rotationPending) return;
+  if (currentEpochId !== null && currentEpochSig === sig &&
+      level < currentEpochLevel) {
+    // دوره‌ی سطح بالاتر همین roster را دارم؛ چرخش سطح پایین‌تر گروه را
+    // دوپاره می‌کند، پس همان کلید جاری را دوباره توزیع می‌کنم.
+    await resendCurrentEpoch(null);
+    return;
+  }
+  var gen = epochGeneration;
+  var rh = await KhrasEpoch.rosterHash(members);
+  // عضویت وسط کار عوض شده باشد، بسته‌ی roster کهنه فرستاده نمی‌شود.
+  if (gen !== epochGeneration ||
+      KhrasEpoch.membershipSig(membersList()) !== sig) {
+    scheduleRotation(); return;
+  }
+  var seq = nextEpochSeq();
+  if (seq === null) return;
+  lastRotateSig = sig;
+  var epochId = 0, epochKey = null, hash = null;
+  for (var tries = 0; tries < 8; tries++) {
+    epochId = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+    if (!seenEpochHashes.has(epochId)) break;
+  }
+  epochKey = crypto.getRandomValues(new Uint8Array(32));
+  hash = await KhrasEpoch.epochKeyHash(epochKey);
+  if (gen !== epochGeneration ||
+      KhrasEpoch.membershipSig(membersList()) !== sig) {
+    scheduleRotation(); return;
+  }
+  setEpoch(epochId, epochKey,
+    { level: level, sig: sig, rh: rh, from: myId, hash: hash });
+  var targets = new Map(), unacked = new Set();
+  members.forEach(function (m) {
+    if (m.id === myId || !KhrasEpoch.capable(m)) return;
+    targets.set(m.id, m.pub); unacked.add(m.id);
+  });
+  await startDistribution({
+    epoch: epochId, key: epochKey, seq: seq, rh: rh, sig: sig,
+    level: level, targets: targets, unacked: unacked,
+    timer: null, delay: 2000,
+  });
+}
+function scheduleRotation() {
+  syncPlainSenders();
+  if (!joinedRoom || !myId) { updateVerifyCode(); return; }
+  var members = membersList();
+  var sig = KhrasEpoch.membershipSig(members);
+  var peerIds = new Set(), capablePeerIds = new Set();
+  members.forEach(function (m) {
+    if (m.id === myId) return;
+    peerIds.add(m.id);
+    if (KhrasEpoch.capable(m)) capablePeerIds.add(m.id);
+  });
+  var removed = false;
+  lastPeerIds.forEach(function (id) { if (!peerIds.has(id)) removed = true; });
+  lastCapablePeerIds.forEach(function (id) {
+    if (!capablePeerIds.has(id)) removed = true;
+  });
+  lastPeerIds = peerIds;
+  lastCapablePeerIds = capablePeerIds;
+  if (sig === seenMembershipSig && !rotationPending) {
+    updateVerifyCode(); return; // peer-state تکراری مهلت را عقب نمی‌اندازد
+  }
+  if (sig !== seenMembershipSig) {
+    seenMembershipSig = sig;
+    membershipChangedAt = Date.now();
+    epochGeneration += 1;
+    cancelDistribution(); // توزیع roster قبلی دیگر معتبر نیست
+    lastEpochRequestAt = 0;
+    if (!effectivePlain()) {
+      var now = Date.now();
+      if (!rotationPending) {
+        rotationPending = true;
+        rotationPendingSince = now;
+        rotationDeadline = now + ROTATE_GRACE_MS;
+        rotationLockAt = rotationDeadline;
+        fallbackDoneLevel = 0;
+      } else {
+        // churn مهلت را ریست نمی‌کند: سقف کلی از اولین تغییر حساب می‌شود.
+        var cap = rotationPendingSince + ROTATE_GRACE_MS;
+        rotationDeadline = Math.min(rotationDeadline || cap, cap);
+        rotationLockAt = Math.min(rotationLockAt || rotationDeadline,
+          rotationDeadline);
+      }
+      // حذف عضو (یا plainشدن عضو توانمند) چت و رسانه را فوری قفل می‌کند
+      // تا با کلید دوره‌ی قبلی برای عضو رفته چیزی فرستاده نشود.
+      if (removed) rotationLockAt = Math.min(rotationLockAt || now, now);
+    } else {
+      rotationPending = false; rotationDeadline = 0; rotationLockAt = 0;
+      rotationPendingSince = 0;
+    }
+  }
+  updateVerifyCode();
+  syncE2ee();
+  if (rotateTimer) clearTimeout(rotateTimer);
+  rotateTimer = setTimeout(function () { rotateEpoch(false); }, 250);
+  if (!rotateCheckTimer)
+    rotateCheckTimer = setInterval(checkRotation, 1000);
+}
+function checkRotation() {
+  if (!joinedRoom || effectivePlain() || !rotationPending) return;
+  var now = Date.now();
+  // کمی پیش از مهلت درخواست پخش می‌شود تا پنجره‌ی جایگزین سرور باز شود.
+  if (now > rotationDeadline - 3000) requestEpochSoon();
+  if (now <= rotationDeadline) {
+    if (rotationLocked()) { syncE2ee(); sendState(); }
+    return;
+  }
+  // مهلت گذشت و کلید تازه نیامد: ارسال قفل و جایگزین بعدی توزیع می‌کند.
+  // سطح‌ها چرخه‌ای‌اند؛ توزیع هر سطح تا ack همه تکرار می‌شود.
+  syncE2ee(); sendState();
+  var level = 1 + Math.floor((now - rotationDeadline) / ROTATE_GRACE_MS);
+  var members = membersList();
+  if (level > fallbackDoneLevel &&
+      KhrasEpoch.pickDistributor(members, level) === myId) {
+    fallbackDoneLevel = level;
+    rotateEpoch(true, level);
+  }
+}
+function handleEpochBundle(msg) {
+  return enqueueEpochTask(function () { return handleEpochBundleInner(msg); });
+}
+async function handleEpochBundleInner(msg) {
+  if (effectivePlain() || !myIdentity || !myId || !joinedRoom) return;
+  var gen = epochGeneration, myIdAtStart = myId;
+  var members = membersList();
+  var sender = null;
+  members.forEach(function (m) { if (m.id === msg.from) sender = m; });
+  if (!sender || !KhrasEpoch.capable(sender)) return;
+  var order = KhrasEpoch.distributorOrder(members);
+  if (order.indexOf(msg.from) < 0) return;
+  // بسته‌ی جایگزین هم-roster حتی وقتی pending نیستم پذیرفته می‌شود؛
+  // وگرنه عضوی که بسته‌ی اصلی را گرفته از گروهِ جایگزین جدا می‌ماند.
+  // گیت زمانی جایگزین روی سرور است و roster/seq/epochId اینجا چک می‌شود.
+  var level = Number.isInteger(msg.level) && msg.level >= 0 ? msg.level : 0;
+  var sig = KhrasEpoch.membershipSig(members);
+  var rh = await KhrasEpoch.rosterHash(members);
+  if (gen !== epochGeneration || myId !== myIdAtStart || !joinedRoom) return;
+  if (msg.rh && msg.rh !== rh) { requestEpochSoon(); return; }
+  var epochId = msg.epoch >>> 0;
+  if (currentEpochId !== null && currentEpochSig === sig &&
+      level < currentEpochLevel) {
+    // بسته‌ی سطح پایین‌تر supersede شده؛ ack دوره‌ی جاری توزیع‌کننده‌ی
+    // کهنه را متوقف می‌کند.
+    sendEpochAck(msg.from, currentEpochId, rh, currentEpochLevel);
+    return;
+  }
+  var duplicateCurrent = epochId === currentEpochId;
+  if (!epochGuard.check(msg.from, msg.seq) && !duplicateCurrent) return;
+  var keyBytes = await KhrasEpoch.unwrapEpoch(
+    myIdentity.privateKey, sender.pub, msg.epoch, msg.seq, msg.from, myId,
+    msg.iv, msg.ct, room + "|" + rh);
+  if (gen !== epochGeneration || myId !== myIdAtStart || !joinedRoom) return;
+  if (!keyBytes) { requestEpochSoon(); return; } // seq بسته‌ی خراب نمی‌سوزد
+  var hash = await KhrasEpoch.epochKeyHash(keyBytes);
+  if (gen !== epochGeneration || myId !== myIdAtStart || !joinedRoom) return;
+  var seenHash = seenEpochHashes.get(epochId);
+  if (seenHash && seenHash !== hash) return; // epochId دیده‌شده با کلید دیگر
+  if (seenHash && !duplicateCurrent) {
+    // epochId قبلی دوباره برای roster تازه قابل استفاده نیست؛ عضو رفته
+    // کلیدش را دارد.
+    if (currentEpochId !== null && currentEpochSig === sig)
+      sendEpochAck(msg.from, currentEpochId, rh, currentEpochLevel);
+    return;
+  }
+  if (duplicateCurrent) {
+    var currentHash = seenHash ||
+      await KhrasEpoch.epochKeyHash(epochKeys.get(epochId));
+    if (hash !== currentHash) return;
+    if (epochGuard.check(msg.from, msg.seq)) epochGuard.commit(msg.from, msg.seq);
+    rememberEpoch(epochId, hash);
+    sendEpochAck(msg.from, epochId, rh, currentEpochLevel);
+    return;
+  }
+  if (!epochGuard.check(msg.from, msg.seq)) return;
+  epochGuard.commit(msg.from, msg.seq);
+  if (pendingDistribution && pendingDistribution.epoch !== epochId)
+    cancelDistribution();
+  lastRotateSig = sig;
+  seenMembershipSig = sig;
+  setEpoch(epochId, keyBytes,
+    { level: level, sig: sig, rh: rh, from: msg.from, hash: hash });
+  sendEpochAck(msg.from, epochId, rh, level);
+  // عضویت وسط رمزگشایی عوض شده: این کلید برای roster قبلی است و چرخش
+  // تازه هنوز لازم است؛ مهلت از سقف کلی pending حساب می‌شود.
+  if (KhrasEpoch.membershipSig(membersList()) !== sig) {
+    seenMembershipSig = null;
+    scheduleRotation();
+  }
+}
+function requestEpochSoon() {
+  var now = Date.now();
+  if (now - lastEpochRequestAt < 4000) return;
+  lastEpochRequestAt = now;
+  if (ws && ws.readyState === 1 && !effectivePlain())
+    ws.send(JSON.stringify({ type: "e2ee-request" }));
+}
+function epochWatch() {
+  if (!joinedRoom || effectivePlain()) return;
+  checkRotation();
+  var members = membersList();
+  if (KhrasEpoch.pickDistributor(members) === myId) {
+    if (currentEpochId === null || rotationPending) rotateEpoch(true);
+    return;
+  }
+  if (currentEpochId === null && !rotationPending) requestEpochSoon();
+}
+async function e2eeInit() {
+  syncE2ee();
+  ensureIdentity();
+  if (!e2eeSupported || e2eeWorker) return;
+  try {
+    var glue = [
+      "var epochs=new Map(), plainSenders=new Set(), plainSelf=false, sendLock=false;",
+      "var currentEpoch=null, prevEpoch=null, counters=new Map(), keyCache=new Map();",
+      "var frameGuard=KhrasEpoch.createCounterGuard();",
+      "function clearBytes(frame){ var mime=(frame.getMetadata&&frame.getMetadata().mimeType)||'';",
+      "  if(mime.indexOf('audio')===0) return 1;",
+      "  return frame.type==='key'?10:3; }",
+      "async function getFrameKey(epoch,senderId,slot){",
+      "  var ck=epoch+'|'+senderId+'|'+slot;",
+      "  if(!keyCache.has(ck)){ var raw=epochs.get(epoch); if(!raw) return null;",
+      "    keyCache.set(ck,KhrasEpoch.frameKey(raw,senderId,slot)); }",
+      "  return keyCache.get(ck); }",
+      "async function enc(frame,controller,opt){",
+      "  if(plainSelf){ controller.enqueue(frame); return; }",
+      "  if(sendLock) return; // مهلت چرخش گذشته/خطا: فریم باز یا دوره‌ی کهنه نمی‌رود",
+      "  if(currentEpoch===null||!epochs.has(currentEpoch)) return;",
+      "  try{ var data=new Uint8Array(frame.data);",
+      "    var ck=currentEpoch+'|'+opt.senderId+'|'+opt.slot;",
+      "    var counter=((counters.get(ck)||0)+1)>>>0; counters.set(ck,counter);",
+      "    var key=await getFrameKey(currentEpoch,opt.senderId,opt.slot);",
+      "    if(!key) return;",
+      "    var out=await KhrasEpoch.frameEncrypt(key,currentEpoch,counter,data,clearBytes(frame));",
+      "    frame.data=out.buffer; controller.enqueue(frame);",
+      "  }catch(e){} }",
+      "async function dec(frame,controller,opt){",
+      "  var data=new Uint8Array(frame.data);",
+      "  var parsed=KhrasEpoch.parseFrame(data);",
+      "  if(!parsed){ if(plainSenders.has(opt.senderId)) controller.enqueue(frame); return; }",
+      "  if(parsed.epoch!==currentEpoch&&parsed.epoch!==prevEpoch) return;",
+      "  if(!epochs.has(parsed.epoch)) return;",
+      "  var gk=parsed.epoch+'|'+opt.senderId+'|'+opt.slot;",
+      "  if(!frameGuard.check(gk,parsed.counter)) return; // بازپخش/شمارنده‌ی کهنه",
+      "  try{ var key=await getFrameKey(parsed.epoch,opt.senderId,opt.slot);",
+      "    if(!key) return;",
+      "    var res=await KhrasEpoch.frameDecrypt(key,data);",
+      "    if(!res) return;",
+      "    frameGuard.commit(gk,parsed.counter);",
+      "    frame.data=res.data.buffer; controller.enqueue(frame);",
+      "  }catch(e){} }",
+      "self.onmessage=function(e){ var m=e.data||{};",
+      "  if(m.type==='epoch'){ if(currentEpoch!==null&&currentEpoch!==(m.epoch>>>0)) prevEpoch=currentEpoch;",
+      "    epochs.set(m.epoch>>>0,KhrasEpoch.unb64u(m.key));",
+      "    currentEpoch=m.epoch>>>0; }",
+      "  else if(m.type==='epochs-keep'){ var keep=new Set(m.keep||[]);",
+      "    epochs.forEach(function(v,k){ if(!keep.has(k)){ epochs.delete(k);",
+      "      frameGuard.forgetEpoch(k);",
+      "      keyCache.forEach(function(cv,ck){ if(ck.indexOf(k+'|')===0) keyCache.delete(ck); });",
+      "      counters.forEach(function(cv,ck){ if(ck.indexOf(k+'|')===0) counters.delete(ck); }); } });",
+      "    if(prevEpoch!==null&&!keep.has(prevEpoch)) prevEpoch=null;",
+      "    if(currentEpoch!==null&&!keep.has(currentEpoch)) currentEpoch=null; }",
+      "  else if(m.type==='clear-epochs'){ epochs.clear(); keyCache.clear();",
+      "    counters.clear(); frameGuard.reset(); currentEpoch=null; prevEpoch=null; }",
+      "  else if(m.type==='plain-self'){ plainSelf=!!m.value; }",
+      "  else if(m.type==='send-lock'){ sendLock=!!m.value; }",
+      "  else if(m.type==='plain-sender'){ if(m.plain) plainSenders.add(m.id);",
+      "    else plainSenders.delete(m.id); } };",
+      "self.onrtctransform=function(e){ var opt=e.transformer.options;",
+      "  var stream=new TransformStream({transform:function(frame,controller){",
+      "    return opt.op==='encrypt'?enc(frame,controller,opt):dec(frame,controller,opt); }});",
+      "  e.transformer.readable.pipeThrough(stream).pipeTo(e.transformer.writable); };",
+    ].join(String.fromCharCode(10));
+    var code = "var KhrasEpoch=(" + khrasEpochFactory.toString() + ")();" + String.fromCharCode(10) + glue;
+    e2eeWorker = new Worker(URL.createObjectURL(
+      new Blob([code], { type: "text/javascript" })));
+    var workerRef = e2eeWorker;
+    e2eeWorker.onerror = function () { handleE2eeWorkerError(workerRef); };
+    e2eeWorker.onmessageerror = function () {
+      handleE2eeWorkerError(workerRef);
+    };
+    if (e2eeOn) e2eeFailed = false;
+    syncE2ee(); syncPlainSenders();
+    if (currentEpochId !== null && epochKeys.has(currentEpochId))
+      e2eeWorker.postMessage({ type: "epoch", epoch: currentEpochId,
+        key: KhrasEpoch.b64u(epochKeys.get(currentEpochId)) });
+    pruneEpochs();
+  } catch (e) { e2eeFailed = true; syncE2ee(); }
+}
+function senderTransformReady(sender) {
+  var meta = senderMeta.get(sender);
+  return !!(meta && meta.attached && meta.worker === e2eeWorker && e2eeWorker);
+}
+function canReplaceSenderTrack(slot) {
+  return effectivePlain() ||
+    (senders[slot] && senderTransformReady(senders[slot]) && !sendLocked());
+}
+function lockSenderTrack(meta) {
+  if (!meta || !meta.sender) return;
+  if (meta.sender.track) meta.track = meta.sender.track;
+  meta.needsRepublish = true;
+  try {
+    var replaced = meta.sender.replaceTrack(null);
+    if (replaced && replaced.catch) replaced.catch(function () {});
+  } catch (e) {}
+}
+function lockUnattachedSenders() {
+  // هم‌زمان و پیش از هر await: فرستنده‌ی بدون transformِ worker جاری
+  // نباید حتی یک فریم باز بفرستد.
+  senderMeta.forEach(function (meta) {
+    if (meta.sender.track && !senderTransformReady(meta.sender))
+      lockSenderTrack(meta);
+  });
+}
+function handleE2eeWorkerError(workerRef) {
+  if (e2eeWorker !== workerRef) return;
+  e2eeWorker = null;
+  if (!effectivePlain()) e2eeFailed = true;
+  senderMeta.forEach(function (meta) {
+    if (meta.worker === workerRef) {
+      meta.attached = false; meta.worker = null;
+      if (!effectivePlain()) lockSenderTrack(meta);
+    }
+  });
+  receiverMeta.forEach(function (meta) {
+    if (meta.worker === workerRef) {
+      meta.attached = false; meta.worker = null;
+      if (!effectivePlain() && meta.track) meta.track.enabled = false;
+    }
+  });
+  syncE2ee(); sendState();
+  if (!effectivePlain()) setStatus(t("e2eeFailed"));
+}
+function e2eeAttachSender(sender, slot, trackObj) {
+  var meta = senderMeta.get(sender) || { sender: sender };
+  meta.slot = slot;
+  if (trackObj) meta.track = trackObj;
+  else if (sender.track) meta.track = sender.track;
+  senderMeta.set(sender, meta);
+  if (!e2eeSupported || !e2eeWorker) {
+    meta.attached = false; meta.worker = null;
+    if (effectivePlain()) return true; // plain صریح و بی‌transform
+    e2eeFailed = true; syncE2ee(); sendState();
+    return false; // fail-closed: انتشار بسته، نه plain بی‌صدا
+  }
+  try {
+    var tr = new RTCRtpScriptTransform(e2eeWorker,
+      { op: "encrypt", senderId: myId, slot: slot });
+    sender.transform = tr;
+    if (sender.transform !== tr) throw new Error("transform-not-attached");
+    meta.attached = true; meta.worker = e2eeWorker;
+    return true;
+  } catch (e) {
+    meta.attached = false; meta.worker = null;
+    if (!effectivePlain()) { e2eeFailed = true; syncE2ee(); sendState(); }
+    return effectivePlain();
+  }
+}
+function e2eeAttachReceiver(receiver, senderId, slot, trackObj) {
+  var meta = receiverMeta.get(receiver) || { receiver: receiver };
+  meta.senderId = senderId; meta.slot = slot;
+  if (trackObj) meta.track = trackObj;
+  receiverMeta.set(receiver, meta);
+  if (!e2eeSupported || !e2eeWorker) {
+    meta.attached = false; meta.worker = null;
+    if (effectivePlain()) return true;
+    e2eeFailed = true; syncE2ee(); sendState();
+    if (meta.track) meta.track.enabled = false;
+    return false;
+  }
+  try {
+    var tr = new RTCRtpScriptTransform(e2eeWorker,
+      { op: "decrypt", senderId: senderId, slot: slot });
+    receiver.transform = tr;
+    if (receiver.transform !== tr) throw new Error("transform-not-attached");
+    meta.attached = true; meta.worker = e2eeWorker;
+    return true;
+  } catch (e) {
+    meta.attached = false; meta.worker = null;
+    // خطای attach گیرنده: ترک غیرفعال می‌شود تا فریم باز/رمز‌شده‌ی
+    // پردازش‌نشده پخش نشود.
+    if (meta.track) meta.track.enabled = false;
+    if (!effectivePlain()) { e2eeFailed = true; syncE2ee(); sendState(); }
+    return false;
+  }
+}
+async function reattachEncryptedMedia() {
+  // برگشت plain -> رمزنگاری: همه‌ی فرستنده‌ها ردیابی شده‌اند؛ بی‌transform
+  // اول قفل، بعد چسبانده یا دوباره منتشر می‌شوند.
+  if (effectivePlain()) return;
+  lockUnattachedSenders();
+  receiverMeta.forEach(function (meta) {
+    if (meta.track && !(meta.attached && meta.worker === e2eeWorker))
+      meta.track.enabled = false;
+  });
+  await e2eeInit();
+  if (e2eeBroken()) {
+    senderMeta.forEach(function (meta) {
+      if (meta.sender.track) lockSenderTrack(meta);
+    });
+    syncE2ee(); sendState();
+    return;
+  }
+  var metas = Array.from(senderMeta.values());
+  for (var i = 0; i < metas.length; i++) {
+    var meta = metas[i];
+    var trackObj = meta.sender.track ||
+      (meta.needsRepublish ? meta.track : null);
+    if (!trackObj || trackObj.readyState !== "live") continue;
+    if (meta.slot === "video" && (!camPublish || audioOnly)) continue;
+    if (meta.slot === "audio" && !micPublish) continue;
+    if (meta.slot === "screen" && !screenStream) continue;
+    if (senderTransformReady(meta.sender) && meta.sender.track) continue;
+    lockSenderTrack(meta);
+    meta.track = trackObj;
+    if (e2eeAttachSender(meta.sender, meta.slot, trackObj)) {
+      try {
+        await meta.sender.replaceTrack(trackObj);
+        meta.needsRepublish = false;
+        continue;
+      } catch (e) { /* انتشار مجدد پایین */ }
+    }
+    if (pc && sessionId && joinedRoom && !sendLocked()) {
+      try {
+        await publishTracks([{ track: trackObj, slot: meta.slot }]);
+        meta.needsRepublish = false;
+        senderMeta.delete(meta.sender);
+        continue;
+      } catch (e) { /* قفل می‌ماند */ }
+    }
+    meta.needsRepublish = true;
+    if (!effectivePlain()) e2eeFailed = true;
+  }
+  receiverMeta.forEach(function (meta) {
+    if (!meta.track || meta.track.readyState !== "live") return;
+    if (meta.attached && meta.worker === e2eeWorker) return;
+    if (e2eeAttachReceiver(meta.receiver, meta.senderId, meta.slot,
+        meta.track)) {
+      meta.track.enabled = !(audioOnly && meta.track.kind === "video");
+    } else {
+      meta.track.enabled = false;
+    }
+  });
+  syncE2ee(); sendState();
+}
 async function startSfu(existingPeers) {
   // قانون حریم لابی: تا ورود به اتاق کامل نشده، هیچ session/trackی ساخته یا اعلام نمی‌شود.
   if (!joinedRoom) throw new Error("not-joined");
   var ice = await api("/api/ice");
-  var pcConfig = { iceServers: ice.iceServers, bundlePolicy: "max-bundle" };
-  if (typeof RTCRtpScriptTransform === "undefined") pcConfig.encodedInsertableStreams = true;
-  midOwner.clear();
-  peers.forEach(function (entry) {
-    entry.subscribed.clear();
-    entry.stream.getTracks().forEach(function (tr) { entry.stream.removeTrack(tr); });
-    entry.screenStream = new MediaStream();
-    if (entry.screenTile) { entry.screenTile.tile.remove(); entry.screenTile = null; }
-    entry.empty.style.display = "flex";
-    entry.dot.className = "dot";
-  });
-  analysers = analysers.filter(function (a) { return a.tile === localTile; });
-  pc = new RTCPeerConnection(pcConfig);
+  await e2eeInit();
+  pc = new RTCPeerConnection({ iceServers: ice.iceServers, bundlePolicy: "max-bundle" });
   senders = {};
+  senderMeta.clear(); receiverMeta.clear();
   pc.ontrack = function (e) {
     var owner = midOwner.get(String(e.transceiver.mid));
-    if (owner && !e.transceiver._e2eeAttached) {
-      e.transceiver._e2eeAttached = true;
-      attachTransform("receiver", e.receiver, { op: "decrypt", senderId: owner.id,
-        slot: owner.slot, kind: e.track.kind });
-    }
+    // گیرنده بدون صاحب مشخص fail-closed است: فرستنده‌ی ناشناس یعنی دور ریختن.
+    var receiverOk = e2eeAttachReceiver(e.receiver,
+      owner ? owner.id : "unknown", owner ? owner.slot : e.track.kind,
+      e.track);
+    if (!receiverOk) e.track.enabled = false;
     var entry = owner && peers.get(owner.id);
-    if (!entry) return;
-    if (e.track.kind === "video") e.track.enabled = !audioOnly;
+    if (!entry) { e.track.enabled = false; return; }
     if (owner.slot === "screen") {
       if (!entry.screenTile) {
-        var ui = makeTile(entry.name + " · " + t("sharingBadge"), false);
+        var ui = makeTile(displayNameFor(owner.id) + " · " +
+          t("sharingBadge"), false);
         entry.screenTile = ui; entry.screenTile.tile.classList.add("spot");
         ui.video.srcObject = entry.screenStream;
         ui.empty.style.display = "none";
@@ -3491,7 +6200,7 @@ async function startSfu(existingPeers) {
     } else {
       entry.stream.addTrack(e.track);
       if (e.track.kind === "video") {
-        e.track.enabled = !audioOnly;
+        e.track.enabled = receiverOk && !audioOnly;
         entry.empty.style.display = audioOnly ? "flex" : "none";
       }
       if (e.track.kind === "audio") watchAudio(entry.stream, entry.tile);
@@ -3514,7 +6223,9 @@ async function startSfu(existingPeers) {
         videoPublished = false;
         try { pc.close(); } catch (e) {}
         enqueue(function () { return startSfu(current); })
-          .catch(function () { setStatus(t("sfuFailed")); });
+          .catch(function () {
+            setStatus(t(e2eeBroken() ? "e2eeFailed" : "sfuFailed"));
+          });
       }
     }
     if (s === "disconnected") setStatus(t("reconnecting"));
@@ -3545,15 +6256,46 @@ async function startSfu(existingPeers) {
 }
 async function publishTracks(items) {
   if (!joinedRoom) throw new Error("not-joined");
+  // خطای رمزنگاری یا قفل چرخش: انتشار بسته است، نه plain بی‌صدا.
+  if (!effectivePlain() && sendLocked()) {
+    syncE2ee(); setStatus(t(e2eeBroken() ? "e2eeFailed" : "e2eeRotateLocked"));
+    throw new Error("e2ee-send-locked");
+  }
   var localTracks = items.map(function (item) {
     var tr = pc.addTransceiver(item.track, { direction: "sendonly" });
-    if (item.track.kind === "video") preferVp8(tr);
-    attachTransform("sender", tr.sender, { op: "encrypt", senderId: myId,
-      slot: item.slot, kind: item.track.kind });
+    var oldSender = senders[item.slot];
+    if (oldSender && oldSender !== tr.sender) {
+      senderMeta.delete(oldSender);
+      try { oldSender.replaceTrack(null); } catch (e) {}
+    }
     senders[item.slot] = tr.sender;
+    if (!e2eeAttachSender(tr.sender, item.slot, item.track)) {
+      // رمزنگاری خواسته شده ولی transform نچسبید: فریم باز فرستاده نمی‌شود.
+      try { tr.sender.replaceTrack(null); } catch (e) {}
+      throw new Error("e2ee-attach-failed");
+    }
+    if (item.track.kind === "video" && !effectivePlain()) {
+      // قالب فریم رمز‌شده روی بایت‌های شفاف VP8 بنا شده؛ نبود VP8 یا
+      // خطای ترجیح کدک یعنی انتشار بسته، نه مذاکره‌ی کدک دیگر/plain.
+      var vp8 = [];
+      try {
+        var caps = RTCRtpSender.getCapabilities &&
+          RTCRtpSender.getCapabilities("video");
+        vp8 = ((caps && caps.codecs) || []).filter(function (c) {
+          return /vp8/i.test(c.mimeType); });
+        if (!vp8.length || !tr.setCodecPreferences)
+          throw new Error("vp8-unavailable");
+        tr.setCodecPreferences(vp8);
+      } catch (e) {
+        e2eeFailed = true; syncE2ee(); sendState();
+        try { tr.sender.replaceTrack(null); } catch (e2) {}
+        setStatus(t("e2eeFailed"));
+        throw new Error("e2ee-vp8-failed");
+      }
+    }
     var p = tr.sender.getParameters();
     if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-    p.encodings[0].maxBitrate = item.track.kind === "video" ? 1500000 : 64000;
+    p.encodings[0].maxBitrate = item.track.kind === "video" ? 900000 : 48000;
     tr.sender.setParameters(p).catch(function () {});
     return { transceiver: tr, slot: item.slot };
   });
@@ -3568,8 +6310,6 @@ async function publishTracks(items) {
         sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
         tracks: localTracks.map(function (x) { return { mid: x.transceiver.mid, slot: x.slot }; }),
       });
-      var failedPub = (published.tracks || []).find(function (x) { return x.errorCode; });
-      if (failedPub) throw new Error("track-" + failedPub.errorCode);
       await pc.setRemoteDescription(published.sessionDescription);
       break;
     } catch (e) {
@@ -3613,16 +6353,6 @@ async function subscribeTo(peer) {
     });
     if (res.requiresImmediateRenegotiation && res.sessionDescription) {
       await pc.setRemoteDescription(res.sessionDescription);
-      pc.getTransceivers().forEach(function (tr) {
-        var owner = midOwner.get(String(tr.mid));
-        if (owner && !tr._e2eeAttached && tr.receiver) {
-          tr._e2eeAttached = true;
-          if (tr.receiver.track && tr.receiver.track.kind === "video") preferVp8(tr);
-          attachTransform("receiver", tr.receiver, { op: "decrypt",
-            senderId: owner.id, slot: owner.slot,
-            kind: tr.receiver.track ? tr.receiver.track.kind : "video" });
-        }
-      });
       var answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await waitIceGathering();
@@ -3641,7 +6371,7 @@ async function subscribeTo(peer) {
         enqueue(function () { return subscribeTo({ id: entry.id }); });
       }, 3000);
     } else {
-      setStatus(t("peerFailed", { name: entry.name }));
+      setStatus(t("peerFailed", { name: displayNameFor(entry.id) }));
     }
   }
 }
@@ -3678,6 +6408,7 @@ function sendState() {
   ws.send(JSON.stringify({ type: "state", state: {
     micOn: !!(micPublish && a && a.enabled), camOn: !!(camPublish && !audioOnly && v && v.enabled),
     audioOnly: audioOnly, sharing: !!screenStream,
+    e2ee: e2eeActive(), plain: effectivePlain(), chatOnly: chatOnly,
   } }));
 }
 function syncButtons() {
@@ -3706,12 +6437,6 @@ function syncMore() {
   sb.querySelector("span").textContent = screenStream ? t("screenStop") : t("screenShare");
   ab.classList.toggle("active", audioOnly);
   $("audioOnlyState").textContent = audioOnly ? t("on") : t("off");
-  var ub = $("usageToggleBtn");
-  if (ub) {
-    ub.hidden = !isHost;
-    ub.classList.toggle("active", !usageHidden);
-    $("usageToggleState").textContent = usageHidden ? t("off") : t("on");
-  }
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
   $("lockState").textContent = roomLocked ? t("on") : t("off");
@@ -3726,18 +6451,19 @@ function applyRoomSettings(s) {
     locked: !!s.locked,
     maxPeers: Math.min(8, Math.max(2, Math.floor(Number(s.maxPeers)) || 8)),
     chatOn: s.chatOn !== false,
-    e2ee: !!s.e2ee,
-    publicRoom: !!s.publicRoom,
     hasPassword: !!s.hasPassword,
   };
   roomLocked = roomSettings.locked;
   $("chatBtn").style.display = roomSettings.chatOn ? "" : "none";
+  if (!roomSettings.chatOn && chatOnly && joinedRoom) {
+    returnToLobby(t("chatOffMsg")); return;
+  }
   if (!roomSettings.chatOn) $("chatSheet").hidden = true;
   syncMore(); syncSettingsSheet();
 }
 function currentSettings() {
   var s = settingsMode === "room" ? roomSettings : presetSettings;
-  return s || { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false };
+  return s || { locked: false, maxPeers: 8, chatOn: true, hasPassword: false };
 }
 function syncSettingsSheet() {
   var s = currentSettings();
@@ -3748,25 +6474,10 @@ function syncSettingsSheet() {
   $("setChatBtn").classList.toggle("active", s.chatOn);
   $("setChatState").textContent = s.chatOn ? t("on") : t("off");
   $("maxVal").textContent = s.maxPeers;
-  $("setE2eeBtn").classList.toggle("active", !!s.e2ee);
-  $("setE2eeState").textContent = s.e2ee ? t("on") : t("off");
-  // وسط تماس عوض نمی‌شود؛ فقط سازنده‌ی اتاق در لابی انتخابش می‌کند.
-  $("setE2eeBtn").disabled = settingsMode === "room";
-  $("setE2eeBtn").style.opacity = settingsMode === "room" ? ".55" : "";
-  $("roomTypeRow").style.display = s.e2ee ? "" : "none";
-  $("typePrivate").textContent = t("typePrivate");
-  $("typePublic").textContent = t("typePublic");
-  $("typePrivate").style.background = s.publicRoom ? "#232323" : "var(--amber)";
-  $("typePrivate").style.color = s.publicRoom ? "var(--amber)" : "var(--amber-ink)";
-  $("typePublic").style.background = s.publicRoom ? "var(--amber)" : "#232323";
-  $("typePublic").style.color = s.publicRoom ? "var(--amber-ink)" : "var(--amber)";
-  if (s.e2ee) $("settingsHint").textContent =
-    t(s.publicRoom ? "typePublicHint" : "typePrivateHint");
-  if (document.activeElement !== $("roomPasswordInput")) {
-    $("roomPasswordInput").value = settingsMode === "lobby" ? lobbyPassword : "";
-    $("roomPasswordInput").placeholder =
-      settingsMode === "room" && s.hasPassword ? "••••••" : t("roomPasswordPh");
-  }
+  var hasPw = settingsMode === "room" ? !!s.hasPassword
+    : !!(s.hasPassword || lobbyPassword);
+  $("passwordState").textContent = t(hasPw ? "passwordOn" : "passwordOff");
+  $("setPasswordBtn").classList.toggle("active", hasPw);
 }
 function changeSettings(patch) {
   var s = Object.assign({}, currentSettings(), patch);
@@ -3786,10 +6497,13 @@ function renderPeople() {
   var list = $("peopleList");
   if (!list) return;
   list.textContent = "";
-  function row(name, tag, kickId) {
+  function row(name, tag, kickId, plain) {
     var div = document.createElement("div"); div.className = "person";
     var nm = document.createElement("span"); nm.className = "nm"; nm.textContent = name;
     div.appendChild(nm);
+    if (plain) { var pt = document.createElement("span"); pt.className = "tag plain";
+      pt.textContent = t("plainBadge"); pt.title = t("plainPeerNote");
+      div.appendChild(pt); }
     if (tag) { var tg = document.createElement("span"); tg.className = "tag"; tg.textContent = tag; div.appendChild(tg); }
     if (kickId && isHost) {
       var hostBtn = document.createElement("button");
@@ -3809,231 +6523,353 @@ function renderPeople() {
     }
     list.appendChild(div);
   }
-  row(myName + " (" + t("you") + ")", isHost ? t("hostTag") : "", null);
-  peers.forEach(function (entry, id) { row(entry.name, id === hostId ? t("hostTag") : "", id); });
+  row(displayNameFor(myId) + " (" + t("you") + ")" +
+      (e2eeActive() ? " 🔐" : ""),
+      isHost ? t("hostTag") : "", null, effectivePlain());
+  peers.forEach(function (entry, id) {
+    row(displayNameFor(id) +
+        (!entry.plain && entry.state && entry.state.e2ee ? " 🔐" : ""),
+        id === hostId ? t("hostTag") : "", id, !!entry.plain);
+  });
+  if (isHost && bannedUsers.length) {
+    var label = document.createElement("div");
+    label.className = "sectLabel"; label.textContent = t("bannedPeople");
+    list.appendChild(label);
+    bannedUsers.forEach(function (b) {
+      var div = document.createElement("div"); div.className = "person";
+      var nm = document.createElement("span"); nm.className = "nm";
+      nm.textContent = cleanName(b.name, 24) || b.uid;
+      div.appendChild(nm);
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "transfer"; btn.textContent = t("unban");
+      btn.onclick = function () {
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: "unban", uid: b.uid }));
+        }
+      };
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
 }
+function fmtNum(n) {
+  try { return Number(n).toLocaleString(lang === "fa" ? "fa-IR" : "en-US",
+    { maximumFractionDigits: 1 }); } catch (e) { return String(n); }
+}
+// نشان مصرف دائمی مالک/مدیر: واحد، برآورد گیگ، درصد سقف و نوار پیشرفت.
+function renderUsage() {
+  var badge = $("usageBadge");
+  if (!badge) return;
+  var show = !!(usageInfo && joinedRoom &&
+    (document.body.classList.contains("incall") ||
+     document.body.classList.contains("chatonly")));
+  badge.hidden = !show;
+  document.body.classList.toggle("hasUsage", show);
+  if (!show) return;
+  var u = usageInfo;
+  badge.textContent = "";
+  var title = document.createElement("div"); title.className = "uTitle";
+  title.textContent = t("usageTitle", { percent: fmtNum(u.percent) });
+  var detail = document.createElement("div"); detail.className = "uDetail";
+  detail.textContent = t("usageDetail", { units: fmtNum(u.units),
+    capUnits: fmtNum(u.capUnits), gb: fmtNum(u.estGb), capGb: fmtNum(u.capGb) });
+  var bar = document.createElement("div"); bar.className = "uBar";
+  var fill = document.createElement("div"); fill.className = "uFill";
+  fill.style.width = Math.min(100, Math.max(0, Number(u.percent) || 0)) + "%";
+  bar.appendChild(fill);
+  badge.appendChild(title); badge.appendChild(detail); badge.appendChild(bar);
+  badge.classList.toggle("warn", Number(u.percent) >= 85);
+}
+function setUsage(info) {
+  usageInfo = info && typeof info === "object" ? info : null;
+  renderUsage();
+}
+function syncTabs() {
+  $("tabCall").classList.toggle("active", !chatOnly);
+  $("tabChat").classList.toggle("active", chatOnly);
+  $("tabCall").setAttribute("aria-selected", chatOnly ? "false" : "true");
+  $("tabChat").setAttribute("aria-selected", chatOnly ? "true" : "false");
+  // حین ورود تب‌ها و دکمه‌ی ورود غیرفعال‌اند تا مسابقه‌ی تماس/چت نشود.
+  $("tabCall").disabled = !!entryBusy;
+  $("tabChat").disabled = !!entryBusy;
+  if (entryBusy) $("joinBtn").disabled = true;
+}
+function beginEntry(kind) {
+  if (entryBusy || connecting || joinedRoom) return 0;
+  entryBusy = true;
+  enteringChat = kind === "chat";
+  joiningCall = kind === "call";
+  var token = ++entryToken;
+  syncTabs();
+  $("joinBtn").disabled = true;
+  return token;
+}
+function endEntry(token) {
+  if (!token || token !== entryToken) return;
+  entryBusy = false; enteringChat = false; joiningCall = false;
+  syncTabs();
+  $("joinBtn").disabled = !me || connecting || joinedRoom || chatOnly ||
+    document.body.classList.contains("incall");
+}
+function cancelEntry() {
+  entryToken += 1;
+  entryBusy = false; enteringChat = false; joiningCall = false;
+  syncTabs();
+}
+function releaseLobbyMedia() {
+  // در حالت چت دوربین/میکروفون کاملاً آزاد می‌شوند تا نشانگر گوشی روشن نماند.
+  if (localStream) {
+    localStream.getTracks().forEach(function (tr) { try { tr.stop(); } catch (e) {} });
+    localStream = null;
+  }
+  try { $("preview").srcObject = null; } catch (e) {}
+  micPublish = false; camPublish = false;
+  syncLobby();
+}
+function restoreLobbyMedia() {
+  if (!me) return null; // پیش از لاگین میکروفون/دوربین گرفته نمی‌شود
+  if (localStream || lobbyRestore) return lobbyRestore;
+  lobbyRestore = (async function () {
+    try {
+      localStream = await getLobbyMedia();
+      var a = track("audio"), v = track("video");
+      if (a) { a.enabled = lobbyMicOn; micPublish = lobbyMicOn; }
+      else { lobbyMicOn = false; micPublish = false; }
+      if (v && lobbyCamOn) {
+        v.enabled = true; camPublish = true;
+        $("preview").srcObject = localStream;
+        $("preview").play().catch(function () {});
+      } else {
+        if (v) { v.stop(); if (localStream) localStream.removeTrack(v); }
+        lobbyCamOn = false; camPublish = false;
+        $("preview").srcObject = localStream;
+      }
+    } catch (e) { localStream = null; }
+    lobbyRestore = null;
+    syncLobby();
+  })();
+  return lobbyRestore;
+}
+function clearChatList() {
+  var list = $("chatList");
+  list.textContent = "";
+  var emptyDiv = document.createElement("div");
+  emptyDiv.id = "chatEmpty"; emptyDiv.textContent = t("chatEmpty");
+  list.appendChild(emptyDiv);
+  unread = 0;
+  var badge = $("chatUnread");
+  if (badge) badge.classList.remove("show");
+}
+function returnToLobby(message, needLogin) {
+  var wasChatOnly = chatOnly;
+  chatOnly = false;
+  document.body.classList.remove("chatonly");
+  syncTabs();
+  leaving = true; joinedRoom = false;
+  connecting = false; welcomed = false; reconnectAttempts = 0;
+  cancelEntry();
+  // خروج اجباری (بن/قفل/unauthorized/password-changed) اشتراک صفحه را
+  // آزاد می‌کند و نشانگر ضبط خاموش می‌شود؛ ورود دوباره پخش نمی‌کند.
+  stopScreen(true);
+  dropEpochs(); updateVerifyCode();
+  clearInterval(pingTimer);
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+  sessionId = null; myId = null; myToken = null;
+  audioPublished = false; videoPublished = false; senders = {};
+  senderMeta.clear(); receiverMeta.clear();
+  peers.forEach(function (entry) {
+    if (entry.screenTile) entry.screenTile.tile.remove();
+    entry.tile.remove();
+  });
+  peers.clear(); midOwner.clear(); rosterNames.clear();
+  chatTargetId = ""; chatTargetName = ""; dmTargetHold = false;
+  if (typeof syncChatTargets === "function") syncChatTargets(false);
+  if (typeof dmPeerPubs !== "undefined" && dmPeerPubs) dmPeerPubs.clear();
+  if (typeof lockedChatEntries !== "undefined") lockedChatEntries = [];
+  if (typeof plainNoted !== "undefined" && plainNoted) plainNoted.clear();
+  seenMsgIds.reset();
+  if (typeof clearPendingChatSends === "function") clearPendingChatSends();
+  clearChatList();
+  handUp = false;
+  $("handBtn").classList.remove("active");
+  $("reactBar").classList.remove("show");
+  $("waiting").style.display = "none";
+  document.body.classList.remove("waiting");
+  if (localTile) { localTile.remove(); localTile = null; localEmpty = null; localVideo = null; }
+  document.body.classList.remove("incall");
+  $("grid").hidden = true;
+  $("controls").style.display = "none";
+  $("joinBox").hidden = false;
+  $("drawer").hidden = true;
+  $("moreSheet").hidden = true; $("chatSheet").hidden = true;
+  $("shareSheet").hidden = true; $("settingsSheet").hidden = true;
+  $("passwordSheet").hidden = true; awaitingPassword = false;
+  usageInfo = null; renderUsage();
+  if (needLogin) { me = null; showLogin(); }
+  else $("joinBtn").disabled = !me;
+  syncLobby(); syncMore(); syncE2ee();
+  // برگشت از چت به لابی: پیش‌نمایش دوربین/میکروفون مثل قبل برمی‌گردد.
+  if (wasChatOnly && !needLogin && me) restoreLobbyMedia();
+  showToast(message);
+}
+var PRE_WELCOME = ["welcome", "password-needed", "password-wrong",
+  "password-rate", "password-too-short", "password-too-long",
+  "password-broken", "password-changed", "unauthorized", "banned",
+  "full", "locked", "usage-cap", "chat-off-join", "kicked"];
 function connectWs(isReconnect) {
+  // گارد در حال اتصال: دوبار کلیک تب چت/ورود دو اتصال نمی‌سازد.
+  if (connecting || (ws && (ws.readyState === 0 || ws.readyState === 1))) return;
+  connecting = true;
+  welcomed = false;
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
   var sock = new WebSocket(proto + "//" + location.host + "/ws/" + room);
   ws = sock;
-  sock.onopen = function () {
-    if (ws !== sock) { try { sock.close(); } catch (e) {} return; }
-    var resumeToken = null;
-    try { resumeToken = sessionStorage.getItem("khras-resume:" + room); } catch (e) {}
+  sock.onopen = async function () {
+    await ensureIdentity();
+    if (ws !== sock || sock.readyState !== 1) return;
     sock.send(JSON.stringify({ type: "join", name: myName, settings: presetSettings,
-      roomPassword: lobbyPassword, resumeToken: resumeToken,
-      e2eePub: e2eeIdentity ? e2eeIdentity.pubJwk : null,
-      e2eeSig: e2eeIdentity ? e2eeIdentity.sig : null,
-      e2eePlain: plainMode || plainConsent,
-      e2eeCapable: e2eeSupported }));
+      chatOnly: chatOnly, pub: myIdentity ? myIdentity.pub : null,
+      plain: effectivePlain(), password: lobbyPassword }));
   };
   sock.onmessage = function (ev) {
-    if (ws !== sock) return;
+    if (ws !== sock) return; // سوکت اتاق/تلاش قبلی
     var msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    // پیش از welcome پیام اتاق (چت/اعضا/کلید) دیده نمی‌شود.
+    if (!welcomed && PRE_WELCOME.indexOf(msg.type) === -1) return;
     if (msg.type === "welcome") {
-      cancelPlainWarn();
+      welcomed = true; connecting = false; reconnectAttempts = 0;
       joinedRoom = true; // از اینجا به بعد انتشار مجاز است، نه در لابی
-      myId = msg.id; myToken = msg.token; myJoinedAt = msg.joinedAt || Date.now();
-      if (msg.resumeToken) {
-        try { sessionStorage.setItem("khras-resume:" + room, msg.resumeToken); } catch (e) {}
-      }
+      myId = msg.id; myToken = msg.token;
+      myUid = msg.uid || myUid; myJoinedAt = msg.joinedAt || Date.now();
+      rosterNames.set(myId, myName);
+      lastRotateSig = null; seenMembershipSig = null;
+      epochSeqOut = 0; // شناسه‌ی تازه‌ی سوکت، seq توزیع از نو
+      lastForceRotateAt = 0;
       isHost = !!msg.host; hostId = msg.hostId; roomLocked = !!msg.locked;
-      usageInfo = isHost ? (msg.usage || null) : null; renderUsage();
+      if (Array.isArray(msg.bans)) bannedUsers = msg.bans;
+      setUsage(msg.usage || null);
       applyRoomSettings(msg.settings);
       reconnectDelay = 1000;
       msg.peers.forEach(ensurePeer);
+      refreshPeerLabels();
       if (Array.isArray(msg.history)) {
-        lockedChats = [];
-        $("chatList").textContent = "";
-        if (!msg.history.length) {
-          var emptyDiv = document.createElement("div");
-          emptyDiv.id = "chatEmpty"; emptyDiv.textContent = t("chatEmpty");
-          $("chatList").appendChild(emptyDiv);
-        }
-        msg.history.forEach(function (h) { addChat(h, true); });
-      }
-      $("pendingSheet").hidden = true;
-      updateCount(); syncButtons(); sendState(); syncE2eeBadge();
-      if (handUp) ws.send(JSON.stringify({ type: "hand", up: true }));
-      if (roomIsE2ee() && !e2eeSupported && !plainConsent) {
-        // اتاق رمزنگاری‌شده است ولی کلید/پشتیبانی نداریم: هشدار و انتخاب صریح،
-        // پیش از هر انتشار رسانه. ادامه‌ی بی‌صدا وجود ندارد.
-        pendingWelcome = { peers: msg.peers, isReconnect: isReconnect };
-        askPlainContinue("e2eeWarnUnsupported")
-          .then(function (continuePlain) {
-            var pending = pendingWelcome; pendingWelcome = null;
-            if (continuePlain === null) return;
-            if (!continuePlain) { leaving = true; location.href = location.pathname; return; }
-            // وسط تماس برگشت به باز ممکن نیست؛ با رضایت صریح دوباره وارد می‌شویم
-            // تا میزبان/بقیه از اول نشان «بدون رمزنگاری» را ببینند.
-            plainConsent = true; plainMode = true;
-            pendingWelcome = null;
-            syncE2eeBadge();
-            var oldSock = ws; ws = null; joinedRoom = false;
-            if (oldSock) { try { oldSock.close(); } catch (e) {} }
-            connectWs(true);
-          });
-      } else {
-        if (roomIsE2ee() && plainConsent) plainMode = true;
-        if (canEncrypt()) {
-          // دوره‌ی قبلی بعد از ورود/بازگشت کهنه است تا دوره‌ی تازه برسد.
-          epochStale = true; epochReady = false;
-          KhrasE2EE.setEpochStale(true);
-          workerPost({ type: "stale", stale: true });
-        } else {
-          epochStale = false;
-          KhrasE2EE.setEpochStale(false);
-          workerPost({ type: "stale", stale: false });
-        }
-        syncE2eeBadge();
-        scheduleRotate(true);
-        beginSfu(msg.peers, isReconnect);
-      }
-      clearInterval(pingTimer);
-      pingTimer = setInterval(function () {
-        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "ping" }));
-      }, 30000);
-    }
-    else if (msg.type === "peer-joined") {
-      ensurePeer(msg.peer); updateCount(); syncE2eeBadge();
-      setStatus(t("peerJoined", { name: msg.peer.name }));
-      scheduleRotate(true); // دوره‌ی تازه: تازه‌وارد گذشته را نمی‌خواند
-    }
-    else if (msg.type === "password-wrong" || msg.type === "password-rate") {
-      cancelPlainWarn();
-      $("passwordHint").textContent =
-        t(msg.type === "password-rate" ? "passwordRate" : "passwordWrong");
-      $("passwordSheet").hidden = false;
-      setTimeout(function () { $("passwordInput").focus(); }, 250);
-    }
-    else if (msg.type === "pending") {
-      $("pendingText").textContent = t("pendingText");
-      $("pendingSheet").hidden = false;
-      syncE2eeBadge();
-      if (!e2eeSupported && !plainConsent) {
-        askPlainContinue("e2eeWarnUnsupported").then(function (continuePlain) {
-          if (continuePlain === null) return;
-          if (!continuePlain) { leaving = true; location.href = location.pathname; return; }
-          plainConsent = true; plainMode = true;
-          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "e2ee-plain" }));
+        clearChatList();
+        lockedChatEntries = [];
+        var historySeen = new Set();
+        msg.history.forEach(function (h) {
+          if (h.mid && pendingChatSends.has(h.mid)) {
+            var pending = pendingChatSends.get(h.mid);
+            if ($("chatInput").value.trim() === pending.text)
+              $("chatInput").value = "";
+            unlockChatSend(h.mid);
+          }
+          addChat(h, true, historySeen);
         });
       }
+      if (effectivePlain()) addSystemChat(t("plainSelfNote"));
+      updateCount(); syncButtons(); sendState(); syncChatTargets(false);
+      if (handUp) sock.send(JSON.stringify({ type: "hand", up: true }));
+      if (!chatOnly) {
+        enqueue(function () { return startSfu(msg.peers); })
+          .then(function () { if (isReconnect) setStatus(t("reconnected")); })
+          .catch(function () {
+            setStatus(t(e2eeBroken() ? "e2eeFailed" : "sfuFailed"));
+          });
+      } else if (isReconnect) setStatus(t("reconnected"));
+      clearInterval(pingTimer);
+      scheduleRotation();
+      pingTimer = setInterval(function () {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "ping" }));
+        epochWatch();
+      }, 30000);
+      setTimeout(epochWatch, 5000);
     }
-    else if (msg.type === "rejected") {
-      cancelPlainWarn();
-      $("pendingSheet").hidden = true;
-      leaving = true;
-      setStatus(t("rejectedMsg"));
-      setTimeout(function () { location.href = location.pathname; }, 2600);
-    }
-    else if (msg.type === "approval-timeout") {
-      cancelPlainWarn();
-      $("pendingSheet").hidden = true;
-      leaving = true;
-      setStatus(t("approvalTimeout"));
-      setTimeout(function () { location.href = location.pathname; }, 2600);
-    }
-    else if (msg.type === "host-left") {
-      cancelPlainWarn();
-      $("pendingSheet").hidden = true;
-      leaving = true;
-      setStatus(t(msg.reason === "password-changed"
-        ? "passwordChangedPending" : "hostLeftMsg"));
-      setTimeout(function () { location.href = location.pathname; }, 2600);
-    }
-    else if (msg.type === "banned") {
-      cancelPlainWarn();
-      kickedOut = true; leaving = true;
-      try { sessionStorage.removeItem("khras-resume:" + room); } catch (e) {}
-      setStatus(t("bannedMsg"));
-      setTimeout(function () { location.reload(); }, 2600);
-    }
-    else if (msg.type === "password-too-short") { setStatus(t("passwordTooShort")); }
-    else if (msg.type === "approve-blocked") { setStatus(t("approveBlocked")); }
-    else if (msg.type === "plain-rejected") { setStatus(t("plainRejected")); }
-    else if (msg.type === "join-queue") { renderApproveQueue(msg.queue || []); }
-    else if (msg.type === "e2ee-epoch") { handleEpochMsg(msg); }
-    else if (msg.type === "e2ee-plain") {
-      var plainEntry = peers.get(msg.id);
-      if (plainEntry) plainEntry.e2eePlain = true;
-      markPlainSender(msg.id);
-      syncE2eeBadge();
-      scheduleRotate();
+    else if (msg.type === "peer-joined") {
+      ensurePeer(msg.peer); updateCount(); scheduleRotation(); syncChatTargets(false);
+      var joinedName = rosterName(msg.peer.id);
+      setStatus(t("peerJoined", { name: joinedName }));
+      addSystemChat(t("peerJoinedChat", { name: joinedName }));
     }
     else if (msg.type === "peer-published") {
       ensurePeer(msg.peer);
-      enqueue(function () { return subscribeTo(msg.peer); });
+      if (!chatOnly) enqueue(function () { return subscribeTo(msg.peer); });
     }
     else if (msg.type === "peer-left") {
       var entry = peers.get(msg.id);
       if (entry) {
+        var leftName = displayNameFor(msg.id);
         if (entry.screenTile) entry.screenTile.tile.remove();
         entry.tile.remove(); peers.delete(msg.id);
-        setStatus(t("peerLeft", { name: entry.name }));
+        refreshPeerLabels();
+        setStatus(t("peerLeft", { name: leftName }));
+        addSystemChat(t("peerLeft", { name: leftName }));
+        syncChatTargets(true);
       }
-      updateCount(); syncE2eeBadge();
-      scheduleRotate(true); // دوره‌ی تازه: رفته آینده را نمی‌خواند
+      updateCount(); scheduleRotation();
     }
     else if (msg.type === "peer-state") {
       var e2 = peers.get(msg.id);
       if (e2) {
         e2.state = msg.state || {};
+        if (e2.state.chatOnly !== undefined)
+          e2.chatOnly = !!e2.state.chatOnly;
+        if (msg.plain !== undefined) e2.plain = !!msg.plain;
+        if (msg.pub !== undefined) e2.pub = msg.pub;
         if (!e2.state.sharing && e2.screenTile) {
           e2.screenTile.tile.remove(); e2.screenTile = null; e2.screenStream = new MediaStream();
         }
         e2.empty.style.display = (e2.state.camOn === false || e2.state.audioOnly) ? "flex" : "none";
-        setBadges(e2); layout();
+        setBadges(e2); layout(); scheduleRotation(); renderPeople(); syncChatTargets(false);
       }
     }
-    else if (msg.type === "chat") { addChat(msg); }
+    else if (msg.type === "chat" || msg.type === "dm") { addChat(msg); }
+    else if (msg.type === "dm-unavailable") { setStatus(t("dmUnavailable")); unlockChatSend(); }
     else if (msg.type === "sync") {
+      if (msg.token) myToken = msg.token; // توکن عضویت در ping تازه می‌شود
       if (msg.settings) applyRoomSettings(msg.settings);
-      if (msg.hostId) {
+      if (Array.isArray(msg.bans)) { bannedUsers = msg.bans; renderPeople(); }
+      setUsage(msg.usage || null);
+      if (msg.hostId !== undefined) {
         hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
       }
-      if (isHost && msg.usage) usageInfo = msg.usage;
-      if (!isHost) usageInfo = null;
-      renderUsage();
       var seen = new Set();
-      var membershipChanged = false;
       (msg.peers || []).forEach(function (peer) {
         seen.add(peer.id);
         var existed = peers.has(peer.id);
-        if (!existed) membershipChanged = true;
         ensurePeer(peer);
-        if (!existed && peer.sessionId && peer.tracks.length) {
+        if (!chatOnly && !existed && peer.sessionId && peer.tracks.length) {
           enqueue(function () { return subscribeTo(peer); });
         }
       });
+      var removedAny = false;
       peers.forEach(function (entry, id) {
         if (!seen.has(id)) {
-          membershipChanged = true;
+          removedAny = true;
           if (entry.screenTile) entry.screenTile.tile.remove();
           entry.tile.remove(); peers.delete(id);
         }
       });
-      updateCount();
-      if (membershipChanged) {
-        syncE2eeBadge();
-        scheduleRotate(true);
-        updateVerifyCode();
-      }
+      if (removedAny) refreshPeerLabels();
+      updateCount(); scheduleRotation(); syncChatTargets(removedAny);
     }
-    else if (msg.type === "chat-rate") { setStatus(t("chatRate")); }
-    else if (msg.type === "chat-e2ee-required") { setStatus(t("e2eeChatWaitKey")); }
+    else if (msg.type === "chat-rate") { setStatus(t("chatRate")); unlockChatSend(); }
+    else if (msg.type === "bans") {
+      bannedUsers = Array.isArray(msg.bans) ? msg.bans : []; renderPeople();
+    }
+    else if (msg.type === "banned") { returnToLobby(t("banned")); }
+    else if (msg.type === "unauthorized") { returnToLobby("", true); }
     else if (msg.type === "reaction") { showReaction(msg.from, msg.emoji); }
     else if (msg.type === "hand") {
       var e3 = msg.from === myId ? null : peers.get(msg.from);
       if (e3) { e3.handUp = !!msg.up; setBadges(e3); }
-      if (msg.from !== myId) setStatus(t(msg.up ? "handUpMsg" : "handDownMsg", { name: msg.name }));
+      if (msg.from !== myId) setStatus(t(msg.up ? "handUpMsg" : "handDownMsg",
+        { name: rosterName(msg.from) }));
     }
     else if (msg.type === "room-settings") {
       var wasLocked = roomLocked;
-      var wasPublic = roomSettings.publicRoom;
       applyRoomSettings(msg.settings);
-      syncE2eeBadge();
-      if (wasPublic !== roomSettings.publicRoom) scheduleRotate();
       if (roomLocked !== wasLocked) {
         setStatus(t(roomLocked ? "lockedNow" : "unlockedNow"));
       }
@@ -4041,46 +6877,102 @@ function connectWs(isReconnect) {
     else if (msg.type === "room-locked") {
       roomLocked = !!msg.locked; roomSettings.locked = roomLocked; syncMore();
     }
-    else if (msg.type === "chat-off") { setStatus(t("chatOffMsg")); }
-    else if (msg.type === "usage") {
-      if (isHost && msg.usage) { usageInfo = msg.usage; renderUsage(); }
+    else if (msg.type === "password-needed" || msg.type === "password-wrong" ||
+             msg.type === "password-rate" ||
+             (msg.type === "password-too-long" && msg.needed)) {
+      // سرور سوکت را بسته؛ منتظر رمز می‌مانیم و reconnect خودکار نمی‌کنیم.
+      // رمز اشتباه در حافظه نمی‌ماند تا ورود بعدی تلاش دیگری نسوزاند.
+      if (msg.type !== "password-needed") {
+        lobbyPassword = "";
+        $("passwordInput").value = "";
+      }
+      awaitingPassword = true; joinedRoom = false; connecting = false;
+      clearInterval(pingTimer);
+      $("passwordHint").textContent = t(msg.type === "password-rate"
+        ? "passwordRate" : msg.type === "password-wrong"
+        ? "passwordWrong" : msg.type === "password-too-long"
+        ? "passwordTooLong" : "passwordHint");
+      $("passwordSheet").hidden = false;
+      setTimeout(function () { $("passwordInput").focus(); }, 250);
+    }
+    else if (msg.type === "password-too-short" ||
+             msg.type === "password-too-long") {
+      var pwMsg = t(msg.type === "password-too-long"
+        ? "passwordTooLong" : "passwordTooShort");
+      if (joinedRoom) setStatus(pwMsg);
+      else { awaitingPassword = false; returnToLobby(pwMsg); }
+    }
+    else if (msg.type === "password-changed") {
+      lobbyPassword = ""; $("passwordInput").value = "";
+      returnToLobby(t("passwordChanged"));
+    }
+    else if (msg.type === "password-broken") {
+      lobbyPassword = ""; $("passwordInput").value = "";
+      returnToLobby(t("passwordBroken"));
+    }
+    else if (msg.type === "password-set") {
+      roomSettings.hasPassword = !!msg.hasPassword;
+      syncSettingsSheet();
+      setStatus(t(msg.hasPassword ? "passwordSaved" : "passwordRemoved"));
+    }
+    else if (msg.type === "rate-limited") { setStatus(t("rateLimited")); }
+    else if (msg.type === "ping-rate") { /* sync بعدی می‌آید */ }
+    else if (msg.type === "chat-off") { setStatus(t("chatOffMsg")); unlockChatSend(); }
+    else if (msg.type === "chat-off-join") { returnToLobby(t("chatOffJoin")); }
+    else if (msg.type === "e2ee-epoch") { handleEpochBundle(msg); }
+    else if (msg.type === "e2ee-ack") { handleEpochAck(msg); }
+    else if (msg.type === "e2ee-request") {
+      if (Date.now() - lastForceRotateAt > 3000) {
+        lastForceRotateAt = Date.now();
+        var order = KhrasEpoch.distributorOrder(membersList());
+        var sigNow = KhrasEpoch.membershipSig(membersList());
+        if (currentEpochId !== null && currentEpochSig === sigNow &&
+            (currentEpochFrom === myId || order[0] === myId)) {
+          // بازیابی با همان کلید جاری؛ چرخش تازه گروه را دوپاره نمی‌کند.
+          enqueueEpochTask(function () {
+            return resendCurrentEpoch(msg.from ? [msg.from] : null);
+          });
+        } else if (order[0] === myId) rotateEpoch(true);
+        else if (rotationOverdue()) checkRotation();
+      }
     }
     else if (msg.type === "host-changed") {
       hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
-      if (!isHost) { usageInfo = null; }
-      renderUsage();
+      scheduleRotation();
       if (isHost) setStatus(t("youAreHost"));
-      else if (msg.name) setStatus(t("hostNow", { name: msg.name }));
-      scheduleRotate();
+      else if (hostId) setStatus(t("hostNow",
+        { name: rosterName(hostId) }));
     }
-    else if (msg.type === "full" || msg.type === "locked" || msg.type === "usage-cap") {
-      cancelPlainWarn();
-      leaving = true;
-      setStatus(msg.type === "full" ? t("roomFull", { max: msg.max })
-        : msg.type === "locked" ? t("roomLockedJoin") : t("usageCap"));
-      setTimeout(function () {
-        location.href = location.pathname + "?room=" + encodeURIComponent(room);
-      }, 2600);
-    }
+    else if (msg.type === "full") { returnToLobby(t("roomFull", { max: msg.max })); }
+    else if (msg.type === "locked") { returnToLobby(t("roomLockedJoin")); }
+    else if (msg.type === "usage-cap") { returnToLobby(t("usageCap")); }
     else if (msg.type === "kicked") {
       kickedOut = true; leaving = true;
-      try { sessionStorage.removeItem("khras-resume:" + room); } catch (e) {}
+      stopScreen(true);
       setStatus(t("kicked"));
       setTimeout(function () { location.reload(); }, 2600);
     }
   };
   sock.onclose = function () {
-    if (ws !== sock) return; // سوکت قدیمی نباید اتصال تازه را خراب کند
+    if (ws !== sock) return;
+    connecting = false;
     joinedRoom = false;
-    if (!$("passwordSheet").hidden) return; // منتظر رمز کاربر می‌مانیم
     clearInterval(pingTimer);
-    if (leaving || kickedOut || !document.body.classList.contains("incall")) return;
+    if (awaitingPassword) return; // منتظر ورود رمز کاربر می‌مانیم
+    if (leaving || kickedOut ||
+        (!document.body.classList.contains("incall") && !chatOnly)) return;
+    // قطع پیش از welcome حلقه‌ی بی‌پایان نمی‌سازد: چند تلاش، بعد لابی.
+    if (!welcomed) {
+      reconnectAttempts += 1;
+      if (reconnectAttempts > 3) { returnToLobby(t("connGaveUp")); return; }
+    }
     setStatus(t("reconnecting"));
     peers.forEach(function (entry) {
       if (entry.screenTile) entry.screenTile.tile.remove();
       entry.tile.remove();
     });
     peers.clear(); midOwner.clear();
+    senderMeta.clear(); receiverMeta.clear();
     if (pc) { try { pc.close(); } catch (e) {} pc = null; }
     sessionId = null;
     updateCount();
@@ -4099,13 +6991,30 @@ function syncLobby() {
   $("preview").style.display = showPreview ? "block" : "none";
   $("previewEmpty").style.display = showPreview ? "none" : "flex";
 }
-$("lobbyMic").onclick = function () {
+$("lobbyMic").onclick = async function () {
+  if (document.body.classList.contains("incall")) return;
   lobbyMicOn = !lobbyMicOn; micPublish = lobbyMicOn;
-  var a = track("audio"); if (a) a.enabled = lobbyMicOn;
+  var a = track("audio");
+  if (a) a.enabled = lobbyMicOn;
+  else if (me && lobbyMicOn) {
+    try {
+      var fresh = await getKind("audio");
+      if (!localStream) localStream = new MediaStream();
+      fresh.enabled = true; localStream.addTrack(fresh);
+    } catch (e) {
+      lobbyMicOn = false; micPublish = false;
+      setStatus(mediaErrorText("audio", e));
+    }
+  }
   syncLobby();
 };
 $("lobbyCam").onclick = async function () {
-  flipGen++;
+  if (document.body.classList.contains("incall")) return;
+  if (!me) {
+    // پیش از لاگین فقط ترجیح ثبت می‌شود؛ دوربین گرفته نمی‌شود.
+    lobbyCamOn = !lobbyCamOn; camPublish = lobbyCamOn;
+    camWasOn = lobbyCamOn; syncLobby(); return;
+  }
   if (lobbyCamBusy) return;
   lobbyCamBusy = true;
   try {
@@ -4137,53 +7046,53 @@ $("lobbyCam").onclick = async function () {
     syncLobby();
   }
 };
-// لابی پیش از ورود: getUserMedia فقط برای پیش‌نمایش محلی است. در لابی هیچ
-// WebSocket، session، publish یا اعلام trackی وجود ندارد؛ انتشار فقط بعد از
-// welcome اتاق و بر اساس وضعیت کلیدهای لابی شروع می‌شود.
-lobbyReady = (async function () {
-  localStream = await getMedia();
-  var a = track("audio");
-  if (a) { a.enabled = lobbyMicOn; micPublish = lobbyMicOn; }
-  else { lobbyMicOn = false; micPublish = false; }
-  if (localStream && track("video")) {
-    $("preview").srcObject = localStream;
-    $("preview").play().catch(function () {});
-  } else { lobbyCamOn = false; camPublish = false; }
-  syncLobby();
-})();
+// لابی پیش از ورود به اتاق: getUserMedia فقط بعد از لاگین و برای
+// پیش‌نمایش محلی است. پیش از لاگین میکروفون/دوربین گرفته نمی‌شود. در لابی
+// هیچ WebSocket، session، publish یا اعلام trackی وجود ندارد؛ انتشار فقط
+// بعد از welcome اتاق و بر اساس وضعیت کلیدهای لابی شروع می‌شود.
+async function getLobbyMedia() {
+  var stream = new MediaStream();
+  var jobs = [];
+  if (lobbyMicOn) jobs.push(getKind("audio"));
+  if (lobbyCamOn) jobs.push(getKind("video"));
+  var results = await Promise.allSettled(jobs);
+  for (var r of results) if (r.status === "fulfilled") stream.addTrack(r.value);
+  return stream.getTracks().length ? stream : null;
+}
+function startLobbyMedia() {
+  if (!me || lobbyReady) return lobbyReady;
+  lobbyReady = (async function () {
+    localStream = await getLobbyMedia();
+    var a = track("audio");
+    if (a) { a.enabled = lobbyMicOn; micPublish = lobbyMicOn; }
+    else if (lobbyMicOn) { lobbyMicOn = false; micPublish = false; }
+    if (localStream && track("video")) {
+      $("preview").srcObject = localStream;
+      $("preview").play().catch(function () {});
+    } else if (lobbyCamOn) { lobbyCamOn = false; camPublish = false; }
+    syncLobby();
+  })();
+  return lobbyReady;
+}
 $("joinBtn").onclick = async function () {
-  if ($("joinBtn").disabled) return; // دوبار کلیک = دوبار ورود نمی‌شود
-  $("joinBtn").disabled = true;
-  if (lobbyPassword && lobbyPassword.length < 4) {
-    setStatus(t("passwordTooShort"));
-    $("joinBtn").disabled = false;
-    return;
-  }
-  if (e2eeWanted() && !e2eeSupported && !plainConsent) {
-    var continuePlain = await askPlainContinue("e2eeWarnUnsupported");
-    if (!continuePlain) { $("joinBtn").disabled = false; return; }
-    plainConsent = true;
-  }
-  if (e2eeSupported) {
-    try {
-      var identity = await prepareE2eeIdentity();
-      if (!identity) throw new Error("no-identity");
-    } catch (e) {
-      // ساخت کلید نشد: بی‌صدا باز ادامه نمی‌دهیم؛ مسیر هشدار «بدون رمزنگاری».
-      e2eeIdentity = null;
-      e2eeSupported = false;
-      if (e2eeWanted() && !plainConsent) {
-        var continuePlain2 = await askPlainContinue("e2eeWarnUnsupported");
-        if (!continuePlain2) { $("joinBtn").disabled = false; return; }
-        plainConsent = true;
-      }
-    }
-  }
-  myName = cleanName($("name").value) || t("guest");
+  if (!me) { showLogin(); showToast(t("loginHint")); return; }
+  if (chatOnly || document.body.classList.contains("incall")) return;
+  var token = beginEntry("call");
+  if (!token) return;
+  $("drawer").hidden = true; // کشویی باز وارد تماس نمی‌شود
+  clearChatList();
+  chatOnly = false; syncTabs();
+  leaving = false; kickedOut = false;
+  myName = cleanName($("name").value, 24) || t("guest");
   try { localStorage.setItem("tamas-name", myName); } catch (e) {}
   setStatus(t("gettingMedia"));
+  startLobbyMedia();
   if (lobbyReady) await lobbyReady;
-  if (!localStream) localStream = await getMedia();
+  if (token !== entryToken) return;
+  if (lobbyRestore) await lobbyRestore;
+  if (token !== entryToken) return;
+  if (!localStream) localStream = await getLobbyMedia();
+  if (token !== entryToken) return;
   if (!localStream) setStatus(t("listenOnly"));
   // وضعیت نهایی لابی، تنها مبنای انتشار بعد از ورود است.
   var lobbyAudio = track("audio"), lobbyVideo = track("video");
@@ -4195,19 +7104,20 @@ $("joinBtn").onclick = async function () {
   $("joinBox").hidden = true;
   $("grid").hidden = false;
   $("controls").style.display = "flex";
-  var me = makeTile(myName + " (" + t("you") + ")", true);
-  localTile = me.tile; localEmpty = me.empty; localVideo = me.video;
+  var myTileUi = makeTile(myName + " (" + t("you") + ")", true);
+  localTile = myTileUi.tile; localEmpty = myTileUi.empty;
+  localVideo = myTileUi.video;
   if (localStream) {
-    me.video.srcObject = localStream; me.video.play().catch(function () {});
-    watchAudio(localStream, me.tile);
+    myTileUi.video.srcObject = localStream;
+    myTileUi.video.play().catch(function () {});
+    watchAudio(localStream, myTileUi.tile);
   }
   syncButtons();
   layout();
-  syncE2eeBadge();
   connectWs(false);
+  endEntry(token);
 };
 async function toggleKind(kind) {
-  if (kind === "video") flipGen++;
   if (kind === "video" && audioOnly) { setAudioOnly(false); return; }
   var tr = track(kind);
   if (kind === "video" && tr && tr.readyState === "live") {
@@ -4223,7 +7133,7 @@ async function toggleKind(kind) {
       tr.enabled = true;
       syncButtons(); sendState(); setStatus("");
       if (pc && sessionId) {
-        if (videoPublished && senders.video) {
+        if (videoPublished && senders.video && canReplaceSenderTrack("video")) {
           senders.video.replaceTrack(tr).catch(function () {
             enqueue(function () { return publishTracks([{ track: tr, slot: "video" }]); })
               .catch(function () { setStatus(t("publishFailed")); });
@@ -4275,6 +7185,10 @@ $("micBtn").onclick = function () { toggleKind("audio"); };
 $("camBtn").onclick = function () { toggleKind("video"); };
 async function toggleScreen() {
   if (screenStream) { stopScreen(); return; }
+  if (!joinedRoom) return;
+  if (!effectivePlain() && sendLocked()) {
+    setStatus(t(e2eeBroken() ? "e2eeFailed" : "e2eeRotateLocked")); return;
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
     setStatus(t("screenUnsupported")); return;
   }
@@ -4299,17 +7213,19 @@ async function toggleScreen() {
       .catch(function () { setStatus(t("publishFailed")); });
   }
 }
-function stopScreen() {
-  if (!screenStream) return;
+function stopScreen(silent) {
+  if (!screenStream) { syncMore(); return; }
   screenStream.getTracks().forEach(function (x) { x.onended = null; x.stop(); });
   screenStream = null;
   if (screenTile) { screenTile.tile.remove(); screenTile = null; }
-  layout(); syncButtons(); sendState();
-  setStatus(t("screenEnded"));
+  if (senders.screen) {
+    try { senders.screen.replaceTrack(null).catch(function () {}); } catch (e) {}
+  }
+  layout(); syncButtons(); syncMore();
+  if (!silent) { sendState(); setStatus(t("screenEnded")); }
 }
 $("screenBtn").onclick = function () { $("moreSheet").hidden = true; toggleScreen(); };
 var flipBusy = false;
-var flipGen = 0;
 function camSettings(tr) { try { return tr.getSettings ? tr.getSettings() : {}; } catch (e) { return {}; } }
 async function acquireCam(constraints) {
   var stream = await navigator.mediaDevices.getUserMedia({ video: Object.assign(
@@ -4318,7 +7234,6 @@ async function acquireCam(constraints) {
 }
 async function flipCamera() {
   if (flipBusy) return;
-  var gen = ++flipGen;
   var current = track("video");
   if (!current || current.readyState !== "live") { setStatus(t("flipFailed")); return; }
   flipBusy = true;
@@ -4378,14 +7293,6 @@ async function flipCamera() {
     syncButtons(); syncLobby();
     return;
   }
-  if (gen !== flipGen || track("video") !== current) {
-    // وسط چرخش وضعیت دوربین عوض شده؛ نتیجه‌ی کهنه اعمال نمی‌شود.
-    try { fresh.stop(); } catch (e) {}
-    flipBusy = false;
-    btns.forEach(function (b) { b.disabled = false; });
-    syncButtons(); syncLobby();
-    return;
-  }
   var actual = camSettings(fresh).facingMode;
   if (actual === "user" || actual === "environment") next = actual;
   fresh.enabled = wasEnabled;
@@ -4397,10 +7304,18 @@ async function flipCamera() {
   if (localVideo) { localVideo.srcObject = localStream; localVideo.play().catch(function () {}); }
   if (!$("joinBox").hidden) { $("preview").srcObject = localStream; $("preview").play().catch(function () {}); }
   if (senders.video && camPublish && !audioOnly) {
-    try { await senders.video.replaceTrack(fresh); }
-    catch (e) {
-      enqueue(function () { return publishTracks([{ track: fresh, slot: "video" }]); })
-        .catch(function () { setStatus(t("publishFailed")); });
+    if (canReplaceSenderTrack("video")) {
+      try { await senders.video.replaceTrack(fresh); }
+      catch (e) {
+        enqueue(function () { return publishTracks([{ track: fresh, slot: "video" }]); })
+          .catch(function () { setStatus(t("publishFailed")); });
+      }
+    } else if (!effectivePlain()) {
+      // فرستنده‌ی بی‌transform با ترک تازه باز نمی‌شود؛ قفل و انتشار مجدد.
+      var flipMeta = senderMeta.get(senders.video);
+      if (flipMeta) { flipMeta.track = fresh; lockSenderTrack(flipMeta); }
+      enqueue(function () { return reattachEncryptedMedia(); })
+        .catch(function () { setStatus(t("e2eeFailed")); });
     }
   }
   flipBusy = false;
@@ -4418,7 +7333,7 @@ function setAudioOnly(on) {
     if (senders.video) senders.video.replaceTrack(null).catch(function () {});
   } else if (camWasOn && v && v.readyState === "live") {
     camPublish = true; v.enabled = true;
-    if (videoPublished && senders.video) {
+    if (videoPublished && senders.video && canReplaceSenderTrack("video")) {
       senders.video.replaceTrack(v).catch(function () {});
     } else if (pc && sessionId) {
       videoPublished = true;
@@ -4427,72 +7342,324 @@ function setAudioOnly(on) {
     }
   }
   peers.forEach(function (entry) {
-    entry.stream.getVideoTracks().forEach(function (x) { x.enabled = !on; });
-    if (entry.screenStream) {
-      entry.screenStream.getVideoTracks().forEach(function (x) { x.enabled = !on; });
-    }
+    entry.stream.getVideoTracks().forEach(function (x) {
+      var rMeta = null;
+      receiverMeta.forEach(function (m) { if (m.track === x) rMeta = m; });
+      x.enabled = !on && (effectivePlain() ||
+        !!(rMeta && rMeta.attached && rMeta.worker === e2eeWorker));
+    });
     entry.empty.style.display = on ? "flex" : (entry.state && entry.state.camOn === false ? "flex" : "none");
   });
-  syncButtons(); sendState(); layout();
+  syncButtons(); sendState();
   setStatus(t(on ? "audioOnlyOn" : "audioOnlyOff"));
 }
 $("audioOnlyBtn").onclick = function () { $("moreSheet").hidden = true; setAudioOnly(!audioOnly); };
-async function addChat(msg, isHistory) {
+var lockedChatEntries = [];
+var plainNoted = new Set();
+function epochKeyFor(epoch) {
+  // فقط دوره‌ی جاری و قبلیِ در حال گذار؛ قدیمی‌تر قفل می‌ماند.
+  var id = epoch >>> 0;
+  if (id === currentEpochId) return epochKeys.get(id) || null;
+  if (id === prevEpochId && Date.now() < prevEpochUntil)
+    return epochKeys.get(id) || null;
+  return null;
+}
+async function decryptChat(msg) {
+  if (msg.dm) {
+    // کلید دونفره‌ی ECDH دو طرف، نه کلید دوره؛ بقیه‌ی اعضا نمی‌خوانند.
+    if (!myIdentity || !msg.iv || !msg.ct) return null;
+    var otherId = msg.from === myId ? msg.to : msg.from;
+    var other = peers.get(otherId);
+    var otherPub = (other && other.pub) || dmPeerPubs.get(otherId);
+    if (!otherPub) return null;
+    return KhrasEpoch.dmDecrypt(myIdentity.privateKey, otherPub,
+      msg.from, msg.to, msg.iv, msg.ct, msg.mid || "");
+  }
+  if (msg.plain && typeof msg.text === "string") return msg.text;
+  if (!msg.iv || !msg.ct) return null;
+  if (msg.epoch !== null && msg.epoch !== undefined) {
+    var epochKey = epochKeyFor(msg.epoch);
+    if (!epochKey) return null; // دوره‌ی قبل از ورود/بعد از گذار: قفل می‌ماند
+    return KhrasEpoch.chatDecrypt(epochKey, msg.epoch, msg.from, msg.iv,
+      msg.ct, msg.mid || "");
+  }
+  // تاریخچه‌ی قدیمی کلید لینک: فقط اگر لینک قدیمی را داشته باشیم خوانا است.
+  var key = await getLegacyChatKey();
+  if (!key) return null;
+  try {
+    var plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: bytesFromB64url(msg.iv) }, key, bytesFromB64url(msg.ct));
+    return new TextDecoder().decode(plain);
+  } catch (e) { return null; }
+}
+function retryLockedChat() {
+  lockedChatEntries = lockedChatEntries.filter(function (item) {
+    decryptChat(item.msg).then(function (plain) {
+      if (plain !== null) item.txt.textContent = plain;
+    });
+    return item.txt.textContent === t("chatLocked");
+  });
+}
+var pendingChatSends = new Map(); // mid -> { text, seq, timer, expireTimer }
+var chatSending = false;
+var chatSendSeq = 0;
+var chatTargetId = "";
+var chatTargetName = "";
+var dmTargetHold = false; // گیرنده رفت: ارسال متوقف تا انتخاب دوباره
+var dmPeerPubs = new Map(); // برای خواندن پیام شخصی خودم بعد از رفتن گیرنده
+function syncChatTargets(notifyLeft) {
+  var sel = $("chatTarget");
+  if (!sel || typeof peers === "undefined" || !peers ||
+      typeof dmPeerPubs === "undefined" || !dmPeerPubs) return;
+  var previousId = chatTargetId;
+  var previousName = chatTargetName;
+  sel.textContent = "";
+  var all = document.createElement("option");
+  all.value = ""; all.textContent = "👥 " + t("chatEveryone");
+  sel.appendChild(all);
+  peers.forEach(function (entry, id) {
+    if (entry.pub) dmPeerPubs.set(id, entry.pub);
+    var opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = (entry.plain || !entry.pub
+      ? "⚠️ " + displayNameFor(id) + " · " + t("plainBadge")
+      : "🔒 " + displayNameFor(id));
+    if (entry.plain || !entry.pub) opt.title = t("plainPeerNote");
+    sel.appendChild(opt);
+    // عدم تقارن عضو عادی یک بار روشن گفته می‌شود.
+    if ((entry.plain || !entry.pub) && joinedRoom && !plainNoted.has(id)) {
+      plainNoted.add(id);
+      addSystemChat(displayNameFor(id) + " · " + t("plainPeerNote"));
+    }
+  });
+  if (previousId && peers.has(previousId)) {
+    chatTargetId = previousId;
+    chatTargetName = displayNameFor(previousId);
+  } else {
+    chatTargetId = "";
+    if (previousId && previousName) {
+      // برگشت خودکار به «همه» پیام شخصی را گروهی نمی‌کند: قفل تا انتخاب.
+      // نام گیرنده در قفل می‌ماند و syncهای بعدی آن را پاک نمی‌کنند.
+      dmTargetHold = true;
+      chatTargetName = previousName;
+      if (notifyLeft)
+        setStatus(t("dmTargetHold", { name: previousName }));
+    } else if (!dmTargetHold) {
+      chatTargetName = "";
+    }
+  }
+  sel.value = chatTargetId;
+}
+function unlockChatSend(mid) {
+  // فقط اکو/خطای همان mid قفل همان ارسال را باز می‌کند؛ اکوی کهنه قفل
+  // ارسال بعدی را باز نمی‌کند.
+  if (mid) {
+    var entry = pendingChatSends.get(mid);
+    if (!entry) return;
+    pendingChatSends.delete(mid);
+    clearTimeout(entry.timer); clearTimeout(entry.expireTimer);
+    if (entry.seq !== chatSendSeq) return;
+  }
+  chatSending = false;
+  var btn = $("chatSend"); if (btn) btn.disabled = false;
+}
+function clearPendingChatSends() {
+  pendingChatSends.forEach(function (entry) {
+    clearTimeout(entry.timer); clearTimeout(entry.expireTimer);
+  });
+  pendingChatSends.clear();
+  chatSending = false;
+  var btn = $("chatSend"); if (btn) btn.disabled = false;
+}
+function addSystemChat(text) {
+  // پیام سیستمی محلی است؛ روی سرور ذخیره نمی‌شود.
   var list = $("chatList");
   var empty = $("chatEmpty");
   if (empty) empty.remove();
   var div = document.createElement("div");
-  div.className = "msg" + (msg.from === myId ? " me" : "");
-  var who = document.createElement("div"); who.className = "who";
-  who.textContent = msg.from === myId ? t("you") : msg.name;
-  if (msg.plain || (!msg.enc && roomIsE2ee())) {
-    who.textContent += " · " + t("plainChatBadge");
-  }
-  var txt = document.createElement("div"); txt.className = "txt";
-  txt.textContent = msg.enc ? t("e2eeChatLocked") : msg.text;
-  div.appendChild(who); div.appendChild(txt);
-  // جای پیام هم‌زمان رزرو می‌شود تا ترتیب با رمزگشایی ناهم‌زمان به هم نریزد.
+  div.className = "msg system";
+  div.textContent = text;
   list.appendChild(div);
   list.scrollTop = list.scrollHeight;
-  if (msg.enc) {
-    var decrypted = await KhrasE2EE.decryptChat(msg.enc,
-      { room: room, sender: msg.from }, { allowReplay: !!isHistory });
-    if (decrypted !== null) txt.textContent = decrypted;
-    else lockedChats.push({ msg: msg, el: div });
-    list.scrollTop = list.scrollHeight;
+}
+function rosterName(id) {
+  if (id === myId || peers.has(id)) return displayNameFor(id);
+  return rosterNames.get(id) || t("guest");
+}
+function renderWho(who) {
+  var d = who.dataset || {};
+  if (d.dm) {
+    who.textContent = t("dmBadge") + " · " + (d.mine
+      ? t("dmTo", { name: d.otherName || t("guest") })
+      : t("dmFrom", { name: d.otherName || t("guest") }));
+  } else {
+    who.textContent = (d.mine ? t("you") : (d.otherName || t("guest"))) +
+      (d.plain ? " " + t("plainChat") : "");
   }
+}
+function addChat(msg, isHistory, historySeen) {
+  // ضد بازپخش: شناسه‌ی یکتای پیام فقط یک بار پذیرفته می‌شود. تاریخچه‌ی
+  // بعد از reconnect از این قاعده معاف است و dedupe داخلی خودش را دارد تا
+  // با پاک‌شدن لیست، پیام‌های قبلی ناپدید نشوند؛ شناسه‌ها همچنان ثبت
+  // می‌شوند تا بازپخش زنده‌ی همان پیام رد شود.
+  var seenKey = msg.mid ? (msg.dm ? "dm|" : "chat|") + msg.from + "|" + msg.mid
+    : null;
+  if (isHistory && historySeen) {
+    if (seenKey && historySeen.has(seenKey)) return;
+    if (seenKey) {
+      historySeen.add(seenKey);
+      seenMsgIds.accept(seenKey);
+    }
+  } else if (seenKey && !seenMsgIds.accept(seenKey)) return;
+  if (!isHistory && msg.from === myId && msg.mid &&
+      pendingChatSends.has(msg.mid)) {
+    var pending = pendingChatSends.get(msg.mid);
+    if ($("chatInput").value.trim() === pending.text)
+      $("chatInput").value = "";
+    unlockChatSend(msg.mid);
+  }
+  var list = $("chatList");
+  var empty = $("chatEmpty");
+  if (empty) empty.remove();
+  var div = document.createElement("div");
+  div.className = "msg" + (msg.from === myId ? " me" : "") + (msg.dm ? " dm" : "");
+  var who = document.createElement("div"); who.className = "who";
+  // نام فرستنده/گیرنده از فهرست اعضا می‌آید، نه از خود پیام.
+  who.dataset.mine = msg.from === myId ? "1" : "";
+  who.dataset.dm = msg.dm ? "1" : "";
+  who.dataset.plain = msg.plain ? "1" : "";
+  who.dataset.otherId = msg.dm
+    ? (msg.from === myId ? msg.to : msg.from) : msg.from;
+  who.dataset.otherName = rosterName(who.dataset.otherId);
+  renderWho(who);
+  var txt = document.createElement("div"); txt.className = "txt";
+  txt.textContent = t("chatLocked");
+  div.appendChild(who); div.appendChild(txt);
+  list.appendChild(div);
+  list.scrollTop = list.scrollHeight;
+  decryptChat(msg).then(function (plain) {
+    if (plain !== null) txt.textContent = plain;
+    else {
+      // بسته‌ی خراب شناسه را نمی‌سوزاند؛ پیام سالم هم‌شناسه بعداً می‌آید.
+      if (seenKey && (msg.dm || epochKeyFor(msg.epoch || 0)))
+        seenMsgIds.delete(seenKey);
+      if (msg.epoch !== null && msg.epoch !== undefined) {
+        lockedChatEntries.push({ msg: msg, txt: txt });
+        if (lockedChatEntries.length > 100) lockedChatEntries.shift();
+      }
+    }
+  });
   if (!isHistory && $("chatSheet").hidden && msg.from !== myId) {
+    if (msg.dm) setStatus(t("dmBadge") + " · " +
+      t("dmFrom", { name: rosterName(msg.from) }));
     unread += 1;
     var badge = $("chatUnread");
     badge.textContent = unread > 9 ? "9+" : String(unread);
     badge.classList.add("show");
   }
 }
+function newMsgId() {
+  var bytes = crypto.getRandomValues(new Uint8Array(16));
+  return KhrasEpoch.b64u(bytes);
+}
 async function sendChat() {
   var input = $("chatInput");
   var text = input.value.trim().slice(0, 500);
-  if (!text || !ws || ws.readyState !== 1) return;
-  if (roomIsE2ee() && !plainMode) {
-    if (epochStale) { setStatus(t("e2eeChatWaitKey")); return; }
-    var enc = await KhrasE2EE.encryptChat(text, { room: room, sender: myId });
-    if (!enc) { setStatus(t("e2eeChatWaitKey")); return; }
-    if (enc.ct.length > 4096) { setStatus(t("chatTooLong")); return; }
-    try { ws.send(JSON.stringify({ type: "chat", enc: enc })); }
-    catch (e) { setStatus(t("e2eeChatWaitKey")); return; }
-  } else {
-    try { ws.send(JSON.stringify({ type: "chat", text: text })); }
-    catch (e) { return; }
+  if (!text || chatSending || !ws || ws.readyState !== 1 || !joinedRoom) return;
+  if (dmTargetHold) {
+    // گیرنده‌ی شخصی رفته؛ تا انتخاب دوباره هیچ ارسالی (حتی گروهی) نمی‌رود.
+    setStatus(t("dmTargetHold", { name: chatTargetName || t("guest") }));
+    return;
   }
-  input.value = "";
+  var targetId = chatTargetId;
+  var target = targetId ? peers.get(targetId) : null;
+  if (targetId && !target) {
+    syncChatTargets(true);
+    setStatus(t("dmTargetHold", { name: chatTargetName || t("guest") }));
+    return;
+  }
+  if (!effectivePlain() && sendLocked()) {
+    // خطای رمزنگاری/قفل چرخش: چت بسته است و باز فرستاده نمی‌شود.
+    setStatus(t(e2eeBroken() ? "e2eeFailed" : "e2eeRotateLocked"));
+    syncE2ee();
+    return;
+  }
+  if (targetId && (effectivePlain() || !myIdentity || !target.pub || target.plain)) {
+    // پیام شخصی بی‌صدا باز فرستاده نمی‌شود؛ توضیح واضح می‌گیرد.
+    setStatus(t("dmUnavailable") +
+      (target.plain ? " " + t("plainPeerNote") : ""));
+    return;
+  }
+  chatSending = true;
+  $("chatSend").disabled = true;
+  var seq = ++chatSendSeq;
+  var mid = newMsgId();
+  // pending با mid نگه داشته می‌شود؛ اکوی کهنه‌ی ارسال قبلی قفل را باز
+  // نمی‌کند و متن ارسال بعدی را پاک نمی‌کند.
+  var pendingEntry = { text: text, seq: seq, timer: null, expireTimer: null };
+  pendingEntry.timer = setTimeout(function () {
+    if (seq === chatSendSeq) {
+      chatSending = false;
+      var btn = $("chatSend"); if (btn) btn.disabled = false;
+    }
+  }, 3000);
+  pendingEntry.expireTimer = setTimeout(function () {
+    pendingChatSends.delete(mid);
+  }, 30000);
+  pendingChatSends.set(mid, pendingEntry);
+  if (targetId) {
+    try {
+      var dmSealed = await KhrasEpoch.dmEncrypt(
+        myIdentity.privateKey, target.pub, myId, targetId, text, mid);
+    } catch (e) { setStatus(t("dmUnavailable")); unlockChatSend(mid); return; }
+    if (dmSealed.ct.length > 2000) {
+      setStatus(t("chatTooLong")); unlockChatSend(mid); return;
+    }
+    ws.send(JSON.stringify({ type: "dm", to: targetId, mid: mid,
+      iv: dmSealed.iv, ct: dmSealed.ct }));
+    return;
+  }
+  if (effectivePlain()) {
+    // حالت عادی صریح: متن باز فرستاده می‌شود و سرور plain را مهر می‌زند.
+    ws.send(JSON.stringify({ type: "chat", text: text, mid: mid }));
+    return;
+  }
+  var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
+  if (!epochKey || rotationPending && rotationOverdue()) {
+    setStatus(t(rotationOverdue() ? "e2eeRotateLocked" : "chatNoKey"));
+    requestEpochSoon(); unlockChatSend(mid); return;
+  }
+  // ارسال فقط با دوره‌ی جاری؛ دوره‌ی پیش از چرخش عمداً قابل انتخاب نیست.
+  var sealed = await KhrasEpoch.chatEncrypt(
+    epochKey, currentEpochId, myId, text, mid);
+  if (sealed.ct.length > 2000) {
+    setStatus(t("chatTooLong")); unlockChatSend(mid); return;
+  }
+  ws.send(JSON.stringify({ type: "chat", mid: mid,
+    epoch: sealed.epoch, iv: sealed.iv, ct: sealed.ct }));
+  // متن فقط وقتی پاک می‌شود که سرور پیام را برگرداند (تأیید ارسال)؛
+  // اگر رد شود (chat-off/chat-rate) متن سر جایش می‌ماند.
 }
 $("chatSend").onclick = sendChat;
+$("chatTarget").addEventListener("change", function () {
+  chatTargetId = $("chatTarget").value || "";
+  dmTargetHold = false; // انتخاب صریح کاربر، حتی «همه»، قفل را برمی‌دارد
+  var entry = chatTargetId ? peers.get(chatTargetId) : null;
+  chatTargetName = entry ? displayNameFor(chatTargetId) : "";
+  if (chatTargetId && entry && (effectivePlain() || !entry.pub || entry.plain))
+    setStatus(t("dmUnavailable") +
+      (entry.plain ? " " + t("plainPeerNote") : ""));
+  $("chatInput").focus();
+});
+syncChatTargets(false);
 $("chatInput").addEventListener("keydown", function (e) { if (e.key === "Enter") sendChat(); });
 function fitChatSheet() {
   // با باز شدن کیبورد، شیت بالای کیبورد می‌نشیند و آخرین پیام پنهان نمی‌ماند
   var sheet = $("chatSheet").querySelector(".sheet");
   var vv = window.visualViewport;
   if (!vv) { sheet.style.height = ""; sheet.style.bottom = ""; return; }
-  sheet.style.height = Math.min(vv.height * 0.92, 560) + "px";
+  sheet.style.height = chatOnly ? vv.height + "px"
+    : Math.min(vv.height * 0.92, 560) + "px";
   sheet.style.bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop) + "px";
   var list = $("chatList"); list.scrollTop = list.scrollHeight;
 }
@@ -4508,7 +7675,9 @@ $("chatBtn").onclick = function () {
   var list = $("chatList"); list.scrollTop = list.scrollHeight;
   setTimeout(function () { $("chatInput").focus(); }, 250);
 };
-$("chatBackdrop").onclick = function () { $("chatSheet").hidden = true; };
+$("chatBackdrop").onclick = function () {
+  if (!chatOnly) $("chatSheet").hidden = true;
+};
 function showReaction(fromId, emoji) {
   var tile = fromId === myId ? localTile : (peers.get(fromId) || {}).tile;
   if (!tile) return;
@@ -4537,13 +7706,8 @@ $("closeMoreBtn").onclick = function () { $("moreSheet").hidden = true; };
 $("lockBtn").onclick = function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "lock", locked: !roomLocked }));
 };
-$("usageToggleBtn").onclick = function () {
-  if (!isHost) return;
-  var showAgain = usageHidden;
-  setUsageHidden(!usageHidden);
-  if (showAgain) $("moreSheet").hidden = true;
-};
 $("lobbySettingsBtn").onclick = function () {
+  if (document.body.classList.contains("incall")) return;
   settingsMode = "lobby"; syncSettingsSheet(); $("settingsSheet").hidden = false;
 };
 $("hostSettingsBtn").onclick = function () {
@@ -4559,410 +7723,48 @@ $("setLockBtn").onclick = function () {
 $("setChatBtn").onclick = function () {
   changeSettings({ chatOn: !currentSettings().chatOn });
 };
-$("setE2eeBtn").onclick = function () {
-  if (settingsMode === "room") return; // وسط تماس عوض نمی‌شود
-  var next = !currentSettings().e2ee;
-  changeSettings({ e2ee: next });
-  syncE2eeBadge();
-};
-var approveQueue = [];
-function renderApproveQueue(queue) {
-  var had = approveQueue.length;
-  approveQueue = queue;
-  var card = $("approveCard");
-  if (!queue.length || !isHost) {
-    card.hidden = true;
-    document.body.classList.remove("approve-open");
-    return;
-  }
-  var first = queue[0];
-  $("approveWho").textContent = t("approveWho", { name: first.name }) +
-    (queue.length > 1 ? t("approveQueue", { n: queue.length }) : "");
-  $("approveSub").textContent = t(first.e2eePlain || !first.e2eeCapable
-    ? "approveSubPlain" : "approveSub");
-  card.hidden = false;
-  document.body.classList.add("approve-open");
-  // پیام تکراری درخواست ورود حذف می‌شود؛ کارت خودش همان پیام است.
-  var toast = $("toast");
-  if (toast.querySelector("span").textContent === t("joinRequestToast")) {
-    toast.classList.remove("show");
-    clearTimeout(toastTimer);
-  }
-  if (queue.length > had) {
-    $("status").textContent = t("joinRequestToast");
-    try { if (navigator.vibrate) navigator.vibrate(200); } catch (e) {}
-    try {
-      var ctx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      var osc = ctx.createOscillator(), gain = ctx.createGain();
-      osc.frequency.value = 880; gain.gain.value = 0.08;
-      osc.connect(gain); gain.connect(ctx.destination);
-      osc.start(); osc.stop(ctx.currentTime + 0.18);
-    } catch (e) {}
-  }
-}
-$("approveYes").onclick = function () {
-  if (approveQueue.length && ws && ws.readyState === 1) {
-    ws.send(JSON.stringify({ type: "approve", id: approveQueue[0].id }));
-  }
-};
-$("approveNo").onclick = function () {
-  if (approveQueue.length && ws && ws.readyState === 1) {
-    ws.send(JSON.stringify({ type: "reject", id: approveQueue[0].id }));
-  }
-};
-$("roomPasswordInput").addEventListener("change", function () {
-  var value = $("roomPasswordInput").value;
-  if (value && value.length < 4) { setStatus(t("passwordTooShort")); return; }
-  if (settingsMode === "lobby") {
-    lobbyPassword = value;
-    presetSettings.hasPassword = !!value;
-  } else if (isHost && ws && ws.readyState === 1) {
-    ws.send(JSON.stringify({ type: "set-password", password: value }));
-    setStatus(t("passwordSaved"));
-  }
-});
-$("passwordGo").onclick = function () {
-  lobbyPassword = $("passwordInput").value;
-  $("passwordSheet").hidden = true;
-  leaving = false;
-  connectWs(false);
-};
-$("passwordInput").addEventListener("keydown", function (e) {
-  if (e.key === "Enter") $("passwordGo").click();
-});
-$("passwordCancel").onclick = function () {
-  leaving = true;
-  location.href = location.pathname;
-};
-$("pendingCancel").onclick = function () {
-  leaving = true;
-  location.href = location.pathname;
-};
-$("typePrivate").onclick = function () {
-  changeSettings({ e2ee: true, publicRoom: false });
-  syncE2eeBadge();
-};
-$("typePublic").onclick = function () {
-  changeSettings({ e2ee: true, publicRoom: true });
-  syncE2eeBadge();
-};
-$("e2eeWarnContinue").onclick = function () { closeE2eeWarn(true); };
-$("e2eeWarnCancel").onclick = function () { closeE2eeWarn(false); };
 $("maxMinus").onclick = function () {
   changeSettings({ maxPeers: currentSettings().maxPeers - 1 });
 };
 $("maxPlus").onclick = function () {
   changeSettings({ maxPeers: currentSettings().maxPeers + 1 });
 };
-/* --- رمزنگاری سرتاسری (E2EE) ---
-   کلید هر دوره را توزیع‌کننده (میزبانِ توانمند، وگرنه قدیمی‌ترین عضو توانمند)
-   می‌سازد و برای هر نفر جدا با ECDH می‌فرستد؛ سرور فقط بسته‌ی رمز را می‌بیند. */
-var e2eeSupported = (typeof RTCRtpScriptTransform !== "undefined") ||
-  !!(window.RTCRtpSender && RTCRtpSender.prototype.createEncodedStreams);
-var e2eeWorker = null;
-var e2eeIdentity = null;       // { privateKey, pubJwk, sig }
-var plainConsent = false;      // کاربر بعد از هشدار، ادامه‌ی بدون رمزنگاری را انتخاب کرد
-var plainMode = false;         // من در این اتاق بدون رمزنگاری‌ام
-var epochReady = false;
-var epochStale = false;
-var epochSeqOut = 0;          // شماره‌ی یکنواخت توزیع کلید دوره (ضد بازپخش)
-var epochSeqIn = {};          // آخرین شماره‌ی پذیرفته از هر توزیع‌کننده
-var rotateTimer = null;
-var pendingWelcome = null;
-var lockedChats = [];          // { msg, el } پیام‌هایی که هنوز کلیدشان نیامده
-
-function e2eeWanted() { return !!(presetSettings && presetSettings.e2ee); }
-function roomIsE2ee() { return !!(roomSettings && roomSettings.e2ee); }
-function canEncrypt() { return roomIsE2ee() && e2eeSupported && !plainMode; }
-
-function ensureE2eeWorker() {
-  if (e2eeWorker || typeof RTCRtpScriptTransform === "undefined") return e2eeWorker;
-  try { e2eeWorker = new Worker("/e2ee-worker.js"); } catch (e) { e2eeWorker = null; }
-  return e2eeWorker;
-}
-function workerPost(msg) {
-  var w = ensureE2eeWorker();
-  if (w) { try { w.postMessage(msg); } catch (e) {} }
-}
-function setEpochEverywhere(epochId, keyBytes) {
-  epochStale = false;
-  KhrasE2EE.setEpoch(epochId, keyBytes);
-  workerPost({ type: "epoch", epoch: epochId, key: KhrasE2EE.b64uEncode(keyBytes) });
-  workerPost({ type: "stale", stale: false });
-  epochReady = true;
-  syncE2eeBadge();
-  retryLockedChats();
-}
-function markPlainSender(id) {
-  KhrasE2EE.setPlainSender(id, true);
-  workerPost({ type: "plain", id: id, plain: true });
-}
-
-async function prepareE2eeIdentity() {
-  // جفت‌کلید روی همین گوشی ساخته می‌شود؛ کلید خصوصی هرگز از گوشی بیرون نمی‌رود.
-  if (e2eeIdentity || !e2eeSupported) return e2eeIdentity;
-  // کلید خصوصی غیرقابل‌استخراج است؛ فقط کلید عمومی بیرون می‌رود.
-  var pair = await crypto.subtle.generateKey(
-    { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
-  var pubJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-  e2eeIdentity = {
-    privateKey: pair.privateKey,
-    pubJwk: { kty: "EC", crv: "P-256", x: pubJwk.x, y: pubJwk.y },
-    sig: null,
-  };
-  return e2eeIdentity;
-}
-async function verifyPeerPub(peer) {
-  // لنگر اعتماد تأیید میزبان است: سرور فقط عضو تأییدشده را معرفی می‌کند و
-  // کلید دوره فقط برای همان کلید عمومیِ تأییدشده رمز می‌شود.
-  return !!(peer && peer.e2eePub && peer.e2eePub.x && peer.e2eePub.y);
-}
-async function wrapKeyFor(peer, epochId, epochKey) {
-  var theirPub = await crypto.subtle.importKey("jwk", peer.e2eePub,
-    { name: "ECDH", namedCurve: "P-256" }, false, []);
-  var shared = await crypto.subtle.deriveBits(
-    { name: "ECDH", public: theirPub }, e2eeIdentity.privateKey, 256);
-  var wrapRaw = await KhrasE2EE.hkdf(new Uint8Array(shared), "epoch-wrap:" + epochId, 16);
-  var wrapKey = await crypto.subtle.importKey("raw", wrapRaw, "AES-GCM", false, ["encrypt"]);
-  var iv = crypto.getRandomValues(new Uint8Array(12));
-  var ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, wrapKey, epochKey);
-  return { iv: KhrasE2EE.b64uEncode(iv), ct: KhrasE2EE.b64uEncode(new Uint8Array(ct)) };
-}
-async function unwrapEpoch(msg, senderPeer) {
-  var theirPub = await crypto.subtle.importKey("jwk", senderPeer.e2eePub,
-    { name: "ECDH", namedCurve: "P-256" }, false, []);
-  var shared = await crypto.subtle.deriveBits(
-    { name: "ECDH", public: theirPub }, e2eeIdentity.privateKey, 256);
-  var wrapRaw = await KhrasE2EE.hkdf(new Uint8Array(shared), "epoch-wrap:" + msg.epoch, 16);
-  var wrapKey = await crypto.subtle.importKey("raw", wrapRaw, "AES-GCM", false, ["decrypt"]);
-  var pt = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: KhrasE2EE.b64uDecode(msg.iv) }, wrapKey,
-    KhrasE2EE.b64uDecode(msg.ct));
-  return new Uint8Array(pt);
-}
-
-// توزیع‌کننده‌ی کلید دوره: میزبان اگر توانمند و دارای راز باشد، وگرنه
-// قدیمی‌ترین عضو توانمندِ دارای راز. همه همین حساب را می‌کنند.
-function distributorId() {
-  var candidates = [];
-  if (canEncrypt() && e2eeIdentity) candidates.push({ id: myId, joinedAt: myJoinedAt || 0, host: isHost });
-  peers.forEach(function (entry) {
-    if (entry.e2eeCapable && !entry.e2eePlain && entry.e2eePub) {
-      candidates.push({ id: entry.id, joinedAt: entry.joinedAt || 0, host: entry.id === hostId });
+$("setPasswordBtn").onclick = function () {
+  var value = $("roomPasswordInput").value;
+  if (value && value.length < 8) { setStatus(t("passwordTooShort")); return; }
+  if (value.length > 64) { setStatus(t("passwordTooLong")); return; }
+  lobbyPassword = value;
+  $("roomPasswordInput").value = "";
+  if (settingsMode === "room") {
+    if (!isHost) return;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "set-password", password: value }));
     }
-  });
-  if (!candidates.length) return null;
-  var host = candidates.find(function (c) { return c.host; });
-  if (host) return host.id;
-  candidates.sort(function (a, b) {
-    return (a.joinedAt - b.joinedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  });
-  return candidates[0].id;
-}
-function scheduleRotate(immediate) {
-  if (!roomIsE2ee() || plainMode) return;
-  clearTimeout(rotateTimer);
-  rotateTimer = setTimeout(function () { rotateEpoch().catch(function () {}); },
-    immediate ? 0 : 350);
-}
-async function rotateEpoch() {
-  if (!canEncrypt() || !e2eeIdentity || !ws || ws.readyState !== 1) return;
-  if (distributorId() !== myId) return;
-  var epochId = crypto.getRandomValues(new Uint32Array(1))[0];
-  var epochKey = crypto.getRandomValues(new Uint8Array(32));
-  setEpochEverywhere(epochId, epochKey);
-  var seq = ++epochSeqOut;
-  var targets = [];
-  peers.forEach(function (entry) { targets.push(entry); });
-  for (var i = 0; i < targets.length; i++) {
-    var entry = targets[i];
-    if (entry.e2eePlain || !entry.e2eePub) continue;
-    try {
-      if (!(await verifyPeerPub(entry))) continue; // کلید عمومی جعلی کلید دوره نمی‌گیرد
-      var wrapped = await wrapKeyFor(entry, epochId, epochKey);
-      if (ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: "e2ee-epoch", to: entry.id,
-          epoch: epochId, seq: seq, iv: wrapped.iv, ct: wrapped.ct }));
-      }
-    } catch (e) { /* خرابی یک گیرنده، بقیه را از کلید دوره محروم نمی‌کند */ }
+  } else {
+    presetSettings.hasPassword = !!value;
+    syncSettingsSheet();
+    showToast(t(value ? "passwordSaved" : "passwordRemoved"));
   }
-  updateVerifyCode();
-}
-async function handleEpochMsg(msg) {
-  if (!canEncrypt() || !e2eeIdentity) return;
-  var sender = peers.get(msg.from);
-  if (!sender || !sender.e2eePub) return;
-  if (distributorId() !== msg.from) return; // فقط توزیع‌کننده کلید دوره می‌دهد
-  // شماره‌ی دوره الزامی است؛ نبودن یا کهنه بودنش یعنی رد.
-  if (!Number.isInteger(msg.seq) || msg.seq < 1) return;
-  if (msg.seq <= (epochSeqIn[msg.from] || 0)) return;
-  if (!(await verifyPeerPub(sender))) return;
-  try {
-    var epochKey = await unwrapEpoch(msg, sender);
-    if (epochKey.length === 32) {
-      epochSeqIn[msg.from] = msg.seq;
-      setEpochEverywhere(msg.epoch, epochKey);
-      updateVerifyCode();
-    }
-  } catch (e) { /* بسته‌ی خراب/جعلی نادیده گرفته می‌شود */ }
-}
-async function updateVerifyCode() {
-  var el = $("verifyCode");
-  if (!el) return;
-  if (!roomIsE2ee() || plainMode || !e2eeIdentity) { el.textContent = ""; return; }
-  var pubs = [e2eeIdentity.pubJwk.x + "." + e2eeIdentity.pubJwk.y];
-  peers.forEach(function (entry) {
-    if (entry.e2eePub && !entry.e2eePlain) pubs.push(entry.e2eePub.x + "." + entry.e2eePub.y);
-  });
-  pubs.sort();
-  var digest = await crypto.subtle.digest("SHA-256", KhrasE2EE.utf8(pubs.join("|")));
-  var n = new DataView(digest).getUint32(0) % 1000000;
-  el.textContent = t("verifyCode") + ": " + String(n).padStart(6, "0");
-}
-
-function anyPlainMember() {
-  if (plainMode) return true;
-  var found = false;
-  peers.forEach(function (entry) { if (entry.e2eePlain) found = true; });
-  return found;
-}
-function syncE2eeBadge() {
-  var badge = $("e2eeBadge");
-  if (!badge) return;
-  var inCall = document.body.classList.contains("incall");
-  var show = inCall || e2eeWanted();
-  badge.hidden = !show;
-  if (!show) return;
-  var text, cls;
-  if (!$("pendingSheet").hidden) { text = t("e2eeWaitBadge"); cls = "wait"; }
-  else if (inCall && !roomIsE2ee()) { text = t("e2eeOffBadge"); cls = "plain"; }
-  else if (epochStale) { text = t("e2eeWaitBadge"); cls = "wait"; }
-  else if (anyPlainMember()) { text = t("e2eePlainBadge"); cls = "plain"; }
-  else if (epochReady) {
-    text = t(roomSettings && roomSettings.publicRoom ? "e2eePublicBadge" : "e2eeOnBadge");
-    cls = "on";
-  }
-  else { text = t("e2eeWaitBadge"); cls = "wait"; }
-  badge.textContent = text;
-  badge.className = cls;
-}
-
-function attachTransform(kind, senderOrReceiver, opts) {
-  if (!canEncrypt()) return true;
-  function failClosed() {
-    // خرابی رمزنگاری = قطع همان مسیر، نه ارسال/دریافت باز.
-    setStatus(t("e2eeFailed"));
-    if (kind === "sender" && senderOrReceiver.replaceTrack) {
-      senderOrReceiver.replaceTrack(null).catch(function () {});
-    } else if (senderOrReceiver.track) {
-      senderOrReceiver.track.enabled = false;
-    }
-    return false;
-  }
-  try {
-    if (typeof RTCRtpScriptTransform !== "undefined") {
-      var worker = ensureE2eeWorker();
-      if (worker) {
-        // کلید فعلی دوره باید پیش از اولین فریم به Worker رسیده باشد.
-        var epochId = KhrasE2EE.currentEpoch();
-        if (epochId !== null && e2eeEpochBytes) {
-          workerPost({ type: "epoch", epoch: epochId, key: KhrasE2EE.b64uEncode(e2eeEpochBytes) });
-        }
-        peers.forEach(function (entry) {
-          if (entry.e2eePlain) workerPost({ type: "plain", id: entry.id, plain: true });
-        });
-        workerPost({ type: "stale", stale: !!epochStale });
-        senderOrReceiver.transform = new RTCRtpScriptTransform(worker, opts);
-        return true;
-      }
-    }
-    if (senderOrReceiver.createEncodedStreams) {
-      var streams = senderOrReceiver.createEncodedStreams();
-      var transform = new TransformStream({
-        transform: async function (frame, controller) {
-          var data = new Uint8Array(frame.data);
-          var out = opts.op === "encrypt"
-            ? await KhrasE2EE.encryptFrame(opts, data, frame.type === "key")
-            : await KhrasE2EE.decryptFrame(opts, data);
-          if (out) {
-            frame.data = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-            controller.enqueue(frame);
-          }
-        },
-      });
-      streams.readable.pipeThrough(transform).pipeTo(streams.writable)
-        .catch(function () { failClosed(); });
-      return true;
-    }
-    return failClosed(); // هیچ مسیر رمزنگاری نیست: باز نمی‌فرستیم
-  } catch (e) {
-    return failClosed();
-  }
-}
-var e2eeEpochBytes = null;
-var origSetEpochEverywhere = setEpochEverywhere;
-setEpochEverywhere = function (epochId, keyBytes) {
-  e2eeEpochBytes = keyBytes;
-  origSetEpochEverywhere(epochId, keyBytes);
 };
-function preferVp8(transceiver) {
-  if (!roomIsE2ee() && !e2eeWanted()) return;
-  try {
-    var caps = RTCRtpSender.getCapabilities("video");
-    if (!caps || !caps.codecs) return;
-    var vp8 = caps.codecs.filter(function (c) {
-      return /vp8|rtx|red|ulpfec/i.test(c.mimeType);
-    });
-    if (vp8.length && transceiver.setCodecPreferences) {
-      transceiver.setCodecPreferences(vp8);
-    }
-  } catch (e) {}
-}
-
-// هشدار مرورگر ناسازگار / نداشتن کلید: ادامه فقط با انتخاب صریح کاربر.
-var e2eeWarnResolve = null;
-var e2eeWarnPromise = null;
-function askPlainContinue(reasonKey) {
-  if (e2eeWarnPromise) {
-    $("e2eeWarnText").textContent = t(reasonKey);
-    $("e2eeWarnSheet").hidden = false;
-    return e2eeWarnPromise;
-  }
-  e2eeWarnPromise = new Promise(function (resolve) {
-    e2eeWarnResolve = resolve;
-    $("e2eeWarnText").textContent = t(reasonKey);
-    $("e2eeWarnSheet").hidden = false;
-  });
-  return e2eeWarnPromise;
-}
-function closeE2eeWarn(continuePlain) {
-  $("e2eeWarnSheet").hidden = true;
-  e2eeWarnPromise = null;
-  if (e2eeWarnResolve) { var r = e2eeWarnResolve; e2eeWarnResolve = null; r(continuePlain); }
-}
-function cancelPlainWarn() {
-  // لغو به‌خاطر تغییر وضعیت با «نه»ی کاربر فرق دارد: null یعنی هیچ کاری نکن.
-  if (e2eeWarnPromise) closeE2eeWarn(null);
-}
-function beginSfu(peerList, isReconnect) {
-  enqueue(function () { return startSfu(peerList); })
-    .then(function () { if (isReconnect) setStatus(t("reconnected")); })
-    .catch(function () { setStatus(t("sfuFailed")); });
-}
-async function retryLockedChats() {
-  var still = [];
-  for (var i = 0; i < lockedChats.length; i++) {
-    var item = lockedChats[i];
-    var text = await KhrasE2EE.decryptChat(item.msg.enc,
-      { room: room, sender: item.msg.from });
-    if (text !== null) {
-      var txtEl = item.el.querySelector(".txt");
-      if (txtEl) txtEl.textContent = text;
-    } else still.push(item);
-  }
-  lockedChats = still;
-}
-
+$("passwordGo").onclick = function () {
+  var value = $("passwordInput").value;
+  if (!value) { $("passwordHint").textContent = t("passwordHint"); return; }
+  lobbyPassword = value;
+  $("passwordInput").value = "";
+  $("passwordSheet").hidden = true;
+  awaitingPassword = false; leaving = false; kickedOut = false;
+  reconnectAttempts = 0;
+  connectWs(false);
+};
+$("passwordInput").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") $("passwordGo").click();
+});
+$("passwordCancel").onclick = function () {
+  $("passwordSheet").hidden = true;
+  awaitingPassword = false;
+  returnToLobby("");
+};
+$("passwordBackdrop").onclick = function () { $("passwordCancel").click(); };
 /* --- سازنده‌ی کیو‌آر داخلی (حالت بایت، تصحیح خطای M، نسخه‌های ۱ تا ۱۰) ---
    این پیاده‌سازی فشرده برای همین پروژه نوشته شده و کد شخص ثالثی در آن نیست؛
    فقط ثابت‌های جدولی استاندارد QR (سطح M) استفاده شده‌اند.
@@ -5164,18 +7966,15 @@ function copyText(text, doneMsg) {
     var ta = document.createElement("textarea");
     ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
     document.body.appendChild(ta); ta.select();
-    var copied = false;
-    try { copied = document.execCommand("copy"); } catch (e) {}
+    try { document.execCommand("copy"); done(); } catch (e) { prompt(t("roomLink"), text); }
     ta.remove();
-    if (copied) done(); else prompt(t("roomLink"), text);
   }
 }
 function openShare() {
   $("moreSheet").hidden = true;
   $("shareCode").textContent = room;
-  document.querySelector("#shareSheet .hint").textContent = t("shareHint");
   $("nativeShareBtn").hidden = !navigator.share;
-  drawQr(location.href);
+  drawQr(roomLink());
   $("shareSheet").hidden = false;
 }
 function closeShare() { $("shareSheet").hidden = true; }
@@ -5183,17 +7982,227 @@ $("shareBackdrop").onclick = closeShare;
 $("closeShareBtn").onclick = closeShare;
 document.addEventListener("keydown", function (e) {
   if (e.key === "Escape") {
-    closeShare(); $("chatSheet").hidden = true; $("moreSheet").hidden = true;
+    closeShare(); if (!chatOnly) $("chatSheet").hidden = true;
+    $("moreSheet").hidden = true;
+    if (!$("passwordSheet").hidden) { $("passwordCancel").click(); }
+    $("settingsSheet").hidden = true; $("drawer").hidden = true;
     $("reactBar").classList.remove("show");
   }
 });
-$("copyLinkBtn").onclick = function () { copyText(location.href, t("copied")); };
+$("copyLinkBtn").onclick = function () { copyText(roomLink(), t("copied")); };
 $("copyCodeBtn").onclick = function () { copyText(room, t("copied")); };
 $("nativeShareBtn").onclick = async function () {
-  try { await navigator.share({ title: t("appName"), url: location.href }); } catch (e) {}
+  try { await navigator.share({ title: t("appName"), url: roomLink() }); } catch (e) {}
 };
 $("shareBtn").onclick = openShare;
 $("leaveBtn").onclick = function () { leaving = true; location.reload(); };
+/* --- ورود با تأیید تلگرام --- */
+var loginPollTimer = null;
+function showLogin() {
+  $("loginBox").hidden = false;
+  $("joinBtn").disabled = true;
+}
+function hideLogin(user) {
+  me = user;
+  $("loginBox").hidden = true;
+  $("joinBtn").disabled = !!entryBusy;
+  startLobbyMedia(); // رسانه‌ی لابی فقط بعد از لاگین گرفته می‌شود
+  if (user && user.username) {
+    var photo = $("profilePhoto");
+    photo.onerror = function () { photo.hidden = true; $("previewAvatar").style.display = "flex"; };
+    photo.onload = function () { photo.hidden = false; $("previewAvatar").style.display = "none"; };
+    photo.src = "https://t.me/i/userpic/320/" + encodeURIComponent(user.username) + ".jpg";
+  }
+  if (user && user.name && !$("name").value.trim()) {
+    $("name").value = user.name.slice(0, 24);
+    syncAvatar();
+  }
+}
+function fetchTimeout(url, opts, ms) {
+  var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, ms || 8000) : null;
+  var o = Object.assign({}, opts || {});
+  if (ctrl) o.signal = ctrl.signal;
+  return fetch(url, o).finally(function () { if (timer) clearTimeout(timer); });
+}
+async function checkMe() {
+  try {
+    var res = await fetchTimeout("/api/me", { credentials: "same-origin" }, 8000);
+    if (!res.ok) { showLogin(); return; }
+    var data = await res.json();
+    hideLogin(data.user);
+  } catch (e) { showLogin(); }
+}
+$("loginBtn").onclick = async function () {
+  var btn = $("loginBtn"), status = $("loginStatus");
+  btn.disabled = true;
+  status.textContent = t("loginWaiting");
+  // پنجره همزمان با کلیک باز می‌شود تا مرورگر آن را پاپ‌آپ حساب نکند؛
+  // بعد از گرفتن کد، همان پنجره به تلگرام هدایت می‌شود.
+  var popup = null;
+  try { popup = window.open("", "_blank"); } catch (e) {}
+  try {
+    var res = await fetchTimeout("/api/auth/start", { method: "POST",
+      credentials: "same-origin" }, 8000);
+    if (!res.ok) throw new Error("start");
+    var data = await res.json();
+    var tgUrl = "https://t.me/" + data.botUsername + "?start=login_" + data.code;
+    if (popup && !popup.closed) {
+      popup.location.href = tgUrl;
+    } else {
+      // پاپ‌آپ بلاک شد: لینک قابل کلیک نشان بده و دکمه را آزاد کن.
+      status.textContent = "";
+      var link = document.createElement("a");
+      link.href = tgUrl; link.target = "_blank"; link.rel = "noopener";
+      link.textContent = t("loginOpenLink");
+      link.style.color = "var(--amber)"; link.style.fontWeight = "700";
+      status.appendChild(link);
+      btn.disabled = false;
+    }
+    clearInterval(loginPollTimer);
+    var started = Date.now();
+    loginPollTimer = setInterval(async function () {
+      if (Date.now() - started > 10 * 60 * 1000) {
+        clearInterval(loginPollTimer);
+        status.textContent = t("loginExpired");
+        btn.disabled = false;
+        return;
+      }
+      try {
+        var r = await fetchTimeout("/api/auth/poll?code=" + encodeURIComponent(data.code),
+          { credentials: "same-origin" }, 8000);
+        if (r.status === 410 || r.status === 404) {
+          clearInterval(loginPollTimer);
+          status.textContent = t("loginExpired");
+          btn.disabled = false;
+          return;
+        }
+        var d = await r.json();
+        if (d.status === "approved") {
+          clearInterval(loginPollTimer);
+          hideLogin(d.user);
+        } else {
+          status.textContent = t("loginPending");
+        }
+      } catch (e) { /* تلاش بعدی */ }
+    }, 2000);
+  } catch (e) {
+    if (popup && !popup.closed) popup.close();
+    status.textContent = t("loginFailed");
+    btn.disabled = false;
+  }
+};
+$("roomCodeBtn").onclick = function () {
+  var raw = $("roomCodeInput").value.trim();
+  if (!raw) return;
+  var rm = /[?&]room=([A-Za-z0-9-]{10,32})/.exec(raw);
+  var code = (rm ? rm[1] : raw.split("#")[0].replace(/[^A-Za-z0-9-]/g, "")).toUpperCase();
+  if (!/^[A-Z0-9-]{10,32}$/.test(code)) { setStatus(t("roomCodeBad")); return; }
+  if (code === room) { setStatus(t("roomCodeSame")); return; }
+  location.href = location.pathname + "?room=" + code;
+};
+$("roomCodeInput").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") $("roomCodeBtn").click();
+});
+async function enterChat() {
+  if (chatOnly || document.body.classList.contains("incall")) return;
+  if (!me) { showLogin(); showToast(t("loginHint")); return; }
+  var token = beginEntry("chat");
+  if (!token) return;
+  clearChatList();
+  myName = cleanName($("name").value, 24) || t("guest");
+  try { localStorage.setItem("tamas-name", myName); } catch (e) {}
+  startLobbyMedia();
+  if (lobbyReady) await lobbyReady;
+  if (token !== entryToken) return;
+  if (lobbyRestore) await lobbyRestore;
+  if (token !== entryToken) return;
+  releaseLobbyMedia();
+  chatOnly = true; leaving = false; kickedOut = false;
+  document.body.classList.add("chatonly");
+  $("drawer").hidden = true;
+  syncTabs();
+  $("chatSheet").hidden = false;
+  unread = 0; $("chatUnread").classList.remove("show");
+  fitChatSheet();
+  setStatus(t("chatConnecting"));
+  connectWs(false);
+  endEntry(token);
+}
+$("tabChat").onclick = function () { enterChat(); };
+$("tabCall").onclick = function () {
+  if (entryBusy) return;
+  if (chatOnly) returnToLobby("");
+};
+syncTabs();
+function releaseMedia() {
+  [localStream, screenStream].forEach(function (stream) {
+    if (stream) stream.getTracks().forEach(function (tr) { try { tr.stop(); } catch (e) {} });
+  });
+  try { $("preview").srcObject = null; } catch (e) {}
+  try { if (pc) pc.close(); } catch (e) {}
+  try { if (ws) ws.close(); } catch (e) {}
+}
+window.addEventListener("pagehide", releaseMedia);
+window.addEventListener("beforeunload", releaseMedia);
+$("drawerBtn").onclick = function () {
+  if (document.body.classList.contains("incall")) return;
+  $("drawer").hidden = !$("drawer").hidden;
+};
+$("roomCodeToggle").onclick = function () {
+  var row = $("roomCodeRow2");
+  row.style.display = row.style.display === "none" ? "flex" : "none";
+  if (row.style.display === "flex") $("roomCodeInput").focus();
+};
+async function toggleE2ee() {
+  e2eeOn = !e2eeOn; // تنها راه plain: انتخاب صریح همین دکمه
+  if (e2eeOn) {
+    // پیش از هر await فرستنده/گیرنده‌ی بی‌transform قفل می‌شود تا برگشت
+    // از plain حتی یک فریم باز نفرستد.
+    lockUnattachedSenders();
+    receiverMeta.forEach(function (meta) {
+      if (meta.track && !(meta.attached && meta.worker === e2eeWorker))
+        meta.track.enabled = false;
+    });
+    e2eeFailed = false;
+    syncE2ee(); sendState(); renderPeople(); updateVerifyCode();
+    if (joinedRoom) scheduleRotation();
+    await reattachEncryptedMedia();
+    if (e2eeBroken()) setStatus(t("e2eeFailed"));
+  } else {
+    dropEpochs(); // عضو عادی کلید دوره نگه نمی‌دارد
+    setStatus(t("plainSelfNote"));
+    // در plain صریح ترک‌های قفل‌شده‌ی قبلی دوباره باز منتشر می‌شوند.
+    senderMeta.forEach(function (meta) {
+      if (!meta.needsRepublish || !meta.track ||
+          meta.track.readyState !== "live") return;
+      if (meta.slot === "video" && (!camPublish || audioOnly)) return;
+      if (meta.slot === "audio" && !micPublish) return;
+      if (meta.slot === "screen" && !screenStream) return;
+      meta.needsRepublish = false;
+      try {
+        var replaced = meta.sender.replaceTrack(meta.track);
+        if (replaced && replaced.catch) replaced.catch(function () {
+          if (pc && sessionId) enqueue(function () {
+            return publishTracks([{ track: meta.track, slot: meta.slot }]);
+          }).catch(function () {});
+        });
+      } catch (e) {}
+    });
+    receiverMeta.forEach(function (meta) {
+      if (meta.track && meta.track.readyState === "live")
+        meta.track.enabled = !(audioOnly && meta.track.kind === "video");
+    });
+    syncE2ee(); sendState(); renderPeople(); updateVerifyCode();
+    if (joinedRoom) scheduleRotation();
+  }
+  // تغییر حالت عادی عضویت مؤثر است: توزیع‌کننده کلید را می‌چرخاند تا عضو
+  // عادی‌شده دوره‌ی بعد را نگیرد و برگشته به رمزنگاری دوره‌ی تازه بگیرد.
+}
+$("e2eeBtn").onclick = toggleE2ee;
+$("e2eeCallBtn").onclick = toggleE2ee;
+e2eeInit();
+checkMe();
 </script>
 </body>
 </html>`;

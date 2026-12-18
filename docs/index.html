@@ -3,8 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
-<meta name="referrer" content="no-referrer">
 <title>خراس (Khras) — تماس گروهی رایگان روی کلادفلر</title>
 <meta name="description" content="خراس: اتاق تماس صوتی و تصویری گروهی رایگان و متن‌باز روی Cloudflare. بدون حساب، بدون نصب، فقط با یک لینک.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 38 38'%3E%3Crect width='38' height='38' rx='9' fill='%23000'/%3E%3Ccircle cx='11' cy='11' r='8' fill='none' stroke='%23ffb84d' stroke-width='3'/%3E%3Ccircle cx='27' cy='27' r='8' fill='none' stroke='%23f5f5f5' stroke-width='3'/%3E%3Ccircle cx='19' cy='19' r='3.5' fill='%23f5f5f5'/%3E%3C/svg%3E">
@@ -83,17 +81,6 @@ svg.icn{width:24px;height:24px;color:var(--amber);stroke:var(--amber);fill:none;
   <p class="note" data-i18n="heroNote">متن‌باز با مجوز MIT · تا ۸ نفر · روی پلن رایگان کلادفلر</p>
 </div></div>
 
-<noscript><section><div class="wrap"><div class="privacy">
-  <h2>خراس (Khras)</h2>
-  <p>اتاق تماس صوتی و تصویری گروهیِ متن‌باز روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. تا ۸ نفر، فارسی و انگلیسی، لابی پیش‌نمایش، چت، اشتراک صفحه و ورود با لینک، کد یا کیو‌آر.</p>
-  <p>رمزنگاری سرتاسری (E2EE) اختیاری و پیش‌فرض خاموش است؛ میزبان روشنش می‌کند. وقتی خاموش است کلادفلر از نظر فنی به محتوای صدا، تصویر و چت دسترسی دارد. اولین واردشونده میزبان و صاحب تنظیمات است.</p>
-  <p>هزینه: سهمیه‌ی رایگان SFU و TURN ماهی ۱۰۰۰ گیگابایت و مشترک کل حساب است؛ سقف مصرف داخلی خراس برآوردی است (حدود ۷۶۵ گیگابایت معادل) و تضمین قطعیِ صورتحساب صفر نیست — اگر برآورد دیر عمل کند یا مصرف دیگری سهمیه را خورده باشد، امکان هزینه هست.</p>
-  <p dir="ltr" lang="en">Khras is an open-source group audio/video call room on Cloudflare — no account, no app install, just a link. Up to 8 people, Persian and English, preview lobby, chat, screen sharing, join by link, code, or QR. End-to-end encryption is opt-in and off by default; with it off, Cloudflare technically has access to audio, video and chat content. The first person to enter is host. Cost: the free SFU+TURN allowance is 1,000 GB/month shared across the whole account; Khras's internal usage cap is an estimate (~765 GB equivalent), not a hard zero-bill guarantee.</p>
-  <p><a class="btn primary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras">Deploy to Cloudflare</a>
-  <a class="btn" href="https://github.com/SPARKY-CR/khras">GitHub</a></p>
-  <p>برای دیدن فهرست کامل امکانات و تغییر زبان، جاوااسکریپت را روشن کنید. · Enable JavaScript for the full feature list and language switch.</p>
-</div></div></section></noscript>
-
 <section><div class="wrap">
   <h2 data-i18n="featH">امکانات</h2>
   <p class="sub" data-i18n="featSub">هر چیزی که یک تماس گروهی دوستانه لازم دارد، بدون شلوغی اضافه.</p>
@@ -117,8 +104,9 @@ svg.icn{width:24px;height:24px;color:var(--amber);stroke:var(--amber);fill:none;
     <div class="card"><span class="tag" data-i18n="tagEasy">راحت‌ترین</span><h3 data-i18n="host1h">دکمه‌ی یک‌کلیکی</h3><p data-i18n="host1p">وارد حساب رایگان کلادفلر خودت شو و تأیید کن؛ فقط چند مقدار از بخش Realtime داشبورد را می‌چسبانی.</p><a class="btn primary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras">Deploy to Cloudflare</a></div>
     <div class="card"><span class="tag" data-i18n="tagAuto">خودکار</span><h3 data-i18n="host2h">اسکریپت نصب</h3><p data-i18n="host2p">یک دستور؛ خودش اپ تماس و کلیدها را می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد.</p><code>git clone https://github.com/SPARKY-CR/khras
 cd khras &amp;&amp; ./setup.sh</code></div>
-    <div class="card"><span class="tag" data-i18n="tagManual">دستی</span><h3 data-i18n="host3h">راه‌اندازی دستی</h3><p data-i18n="host3p">کلیدها را فقط به‌صورت secret بگذار، هرگز داخل کد؛ بعد با wrangler دیپلوی کن.</p><code># mktemp + chmod 600, read -rs each secret (see README)
-npx wrangler deploy --secrets-file "$f"</code></div>
+    <div class="card"><span class="tag" data-i18n="tagManual">دستی</span><h3 data-i18n="host3h">راه‌اندازی دستی</h3><p data-i18n="host3p">کلیدها را فقط به‌صورت secret بگذار، هرگز داخل کد؛ بعد با wrangler دیپلوی کن.</p><code>wrangler secret put SFU_APP_ID
+wrangler secret put SFU_APP_SECRET
+wrangler deploy</code></div>
   </div>
 </div></section>
 
@@ -130,7 +118,6 @@ npx wrangler deploy --secrets-file "$f"</code></div>
 
 <footer><div class="wrap">
   <p data-i18n="foot1">خراس با الهام از <a href="https://github.com/meeting-rs/meeting.rs">meeting.rs</a> ساخته شده؛ پیاده‌سازی مستقلی است و کد آن را استفاده نمی‌کند.</p>
-  <p data-i18n="footAi">این پروژه صفر تا صد با هوش مصنوعی ساخته شده است.</p>
   <p data-i18n="foot2">متن‌باز با مجوز MIT · <a href="https://github.com/SPARKY-CR/khras">github.com/SPARKY-CR/khras</a></p>
 </div></footer>
 
@@ -144,8 +131,6 @@ const ICONS={
  lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>',
  qr:'<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h3v3h-3zM20.5 14h.01M14 20.5h.01M17.5 17.5h3v3h-3z"/>',
  lang:'<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.3 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.3-3.5-8.5s1.2-6.1 3.5-8.5z"/>',
- shield:'<path d="M12 3l7 3v5c0 4.6-3 8.1-7 10-4-1.9-7-5.4-7-10V6z"/><path d="M9 12l2 2 4-4.5"/>',
- grid:'<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
  phone:'<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>'
 };
 const T={
@@ -154,11 +139,11 @@ fa:{dir:"rtl",lang:"fa",btn:"English",title:"خراس (Khras) — تماس گر�
  h1:'خراس — تماس گروهی <span class="amber">رایگان</span> روی کلادفلر',
  lead:"«خراس» در گویش سیستانی (زابلی) یعنی گفت‌وگو. اتاق تماس صوتی و تصویری گروهیِ خودت را روی Cloudflare راه بینداز؛ بدون حساب، بدون نصب اپ، فقط با یک لینک.",
  ctaDeploy:"راه‌اندازی روی کلادفلر خودم",ctaCode:"دیدن کد در گیت‌هاب",
- heroNote:"متن‌باز با مجوز MIT · تا ۸ نفر · روی پلن رایگان کلادفلر · صفر تا صد ساخته‌شده با هوش مصنوعی",
+ heroNote:"متن‌باز با مجوز MIT · تا ۸ نفر · روی پلن رایگان کلادفلر",
  featH:"امکانات",featSub:"هر چیزی که یک تماس گروهی دوستانه لازم دارد، بدون شلوغی اضافه.",
  howH:"چطور کار می‌کند؟",howSub:"سه قدم تا تماس.",n1:"۱",n2:"۲",n3:"۳",
- s1h:"اتاق را بساز",s1p:"خراس را روی حساب رایگان کلادفلر خودت راه بینداز و یک اتاق با کد تصادفی بساز؛ اولین نفری که وارد شود میزبان می‌شود و تنظیمات اتاق دست اوست.",
- s2h:"لینک را بفرست",s2p:"لینک، کد یا کیو‌آر اتاق را برای دوست‌هایت بفرست؛ با همان کد هم می‌شود وارد شد و حساب و نصب لازم نیست.",
+ s1h:"اتاق را بساز",s1p:"خراس را روی حساب رایگان کلادفلر خودت راه بینداز و یک اتاق با کد تصادفی بساز.",
+ s2h:"لینک را بفرست",s2p:"لینک، کد یا کیو‌آر اتاق را برای دوست‌هایت بفرست؛ حساب و نصب لازم نیست.",
  s3h:"گفت‌وگو کنید",s3p:"هرکس در لابی تصویر خودش را می‌بیند و با ورود، صدا و تصویرش از مرکز تماس کلادفلر برای بقیه پخش می‌شود.",
  hostH:"خودت میزبانی کن",hostSub:"سه راه، از راحت به فنی. جزئیات کامل در README پروژه است.",
  tagEasy:"راحت‌ترین",tagAuto:"خودکار",tagManual:"دستی",
@@ -167,7 +152,6 @@ fa:{dir:"rtl",lang:"fa",btn:"English",title:"خراس (Khras) — تماس گر�
  host3h:"راه‌اندازی دستی",host3p:"کلیدها را فقط به‌صورت secret بگذار، هرگز داخل کد؛ بعد با wrangler دیپلوی کن.",
  privH:"امنیت و حریم خصوصی، صادقانه",privSub:"بدون اغراق؛ این‌ها دقیقاً همان چیزی است که خراس انجام می‌دهد و نمی‌دهد.",
  foot1:'خراس با الهام از <a href="https://github.com/meeting-rs/meeting.rs">meeting.rs</a> ساخته شده؛ پیاده‌سازی مستقلی است و کد آن را استفاده نمی‌کند.',
- footAi:"این پروژه صفر تا صد با هوش مصنوعی ساخته شده است.",
  foot2:'متن‌باز با مجوز MIT · <a href="https://github.com/SPARKY-CR/khras">github.com/SPARKY-CR/khras</a>',
  feats:[
   ["bolt","کیفیت بالا با SFU","هر گوشی صدا و تصویرش را یک بار می‌فرستد و مرکز تماس کلادفلر برای بقیه پخش می‌کند؛ اینترنت گوشی کمتر مصرف می‌شود."],
@@ -175,32 +159,27 @@ fa:{dir:"rtl",lang:"fa",btn:"English",title:"خراس (Khras) — تماس گر�
   ["chat","چت و تاریخچه","چت داخل تماس با نشان پیام خوانده‌نشده؛ برگردی به اتاق، پیام‌های همان اتاق سر جایشان‌اند و با خالی شدن اتاق پاک می‌شوند."],
   ["screen","اشتراک صفحه","صفحه‌ات را با چیدمان برجسته برای همه به اشتراک بگذار."],
   ["hand","واکنش و دست","واکنش‌های شناور و دست بلند کردن، مثل تماس‌های حرفه‌ای."],
-  ["shield","رمزنگاری سرتاسری، اختیاری","پیش‌فرض خاموش است؛ میزبان می‌تواند در تنظیمات لابی E2EE و رمز اتاق را روشن کند. اتاق خصوصی تأیید میزبان می‌خواهد و اتاق عمومی با لینک یا کد مستقیم وارد می‌شود."],
-  ["lock","قفل و میزبانی","اولین واردشونده میزبان است: تنظیمات را می‌گذارد، اتاق را قفل می‌کند، عضو بیرون می‌کند و میزبانی را واگذار می‌کند."],
-  ["qr","ورود با لینک، کد یا کیو‌آر","دعوت با کیو‌آر ساخته‌شده روی خود گوشی، لینک یا کد اتاق؛ کد را دستی هم می‌شود زد و هیچ سرویس بیرونی‌ای در کار نیست."],
-  ["grid","چیدمان ۱ تا ۸ نفر","از تصویر شناور دونفره تا شبکه‌ی هشت‌نفره و حالت برجسته برای اشتراک صفحه؛ نام هر نفر زیر کاشی خودش."],
+  ["lock","قفل و میزبانی","صاحب اتاق تنظیمات را قبل از ورود بقیه می‌گذارد، اتاق را قفل می‌کند و میزبانی را واگذار می‌کند."],
+  ["qr","کیو‌آر و لینک","دعوت با کیو‌آر ساخته‌شده روی خود گوشی، لینک یا کد اتاق؛ هیچ سرویسی بیرونی در کار نیست."],
   ["lang","فارسی و انگلیسی","رابط کامل فارسی و انگلیسی با جهت درست هر زبان."],
   ["phone","نصب به‌صورت اپ","روی گوشی مثل یک اپ نصب می‌شود، بدون فروشگاه اپ."]
  ],
  priv:[
-  "<b>رمزنگاری سرتاسری اختیاری و پیش‌فرض خاموش است:</b> میزبان در تنظیمات لابی روشنش می‌کند؛ آن‌وقت صدا، تصویر و چت روی گوشی قفل می‌شوند، کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند و کلید با هر ورود و خروج می‌چرخد. اتاق خصوصی تأیید میزبان می‌خواهد، عمومی مستقیم وارد می‌شود و رمز اتاق هم اختیاری است.",
-  "<b>متادیتا حتی با E2EE دیده می‌شود:</b> اسم‌ها، زمان ورود و خروج و IPها برای کلادفلر معلوم‌اند؛ محتوای صدا، تصویر و چت در اتاق رمزنگاری‌شده دیده نمی‌شود. وقتی E2EE خاموش است کلادفلر وسط مسیر است و از نظر فنی به رسانه دسترسی دارد.",
-  "<b>عضو بدون رمزنگاری نشان دارد:</b> مرورگری که E2EE را پشتیبانی نکند فقط با انتخاب روشن خودش بدون رمزنگاری وارد می‌شود و نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود؛ ورود بی‌صدای بدون قفل وجود ندارد.",
-  "<b>اولین واردشونده میزبان و صاحب تنظیمات است:</b> اگر تنظیمات (E2EE، رمز، عمومی/خصوصی) را می‌خواهی دست خودت باشد، اول خودت وارد شو. در اتاق عمومی، کد اتاق مثل دعوت‌نامه است: هرکس کد یا لینک را داشته باشد مستقیم وارد می‌شود.",
-  "<b>کلیدها سمت سرور می‌مانند و ضبطی در کار نیست:</b> رمزهای مرکز تماس فقط در Worker هستند و به مرورگر نمی‌رسند؛ خراس تماس را ضبط یا ذخیره نمی‌کند و ردیاب و تبلیغ ندارد.",
-  "<b>مرز صادقانه‌ی E2EE تحت وب:</b> چون صفحه از سرور می‌آید، اعتماد به کد صفحه لازم است؛ کد متن‌باز است تا بررسی شود و هر شرکت‌کننده هم می‌تواند از صفحه‌ی خودش فیلم بگیرد.",
-   "<b>هزینه و سقف مصرف، صادقانه:</b> سهمیه‌ی رایگان SFU و TURN ماهی ۱۰۰۰ گیگابایت و مشترک کل حساب کلادفلر است؛ سقف مصرف داخلی خراس برآوردی است (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده، یعنی حدود ۷۶۵ گیگابایت معادل) و هنگام ورود بررسی می‌شود، پس تضمین قطعیِ صورتحساب صفر نیست: اگر برآورد دیر عمل کند، تماس در حال انجام از سقف رد شود یا مصرف دیگری روی حساب سهمیه را خورده باشد، امکان هزینه هست. هشدار صورتحساب کلادفلر را روشن کن."
+  "<b>کلیدها سمت سرور می‌مانند:</b> رمزهای مرکز تماس فقط در Worker هستند و هرگز به مرورگر نمی‌رسند.",
+  "<b>ضبطی در کار نیست:</b> خراس تماس را ضبط یا ذخیره نمی‌کند و ردیاب و تبلیغ ندارد.",
+  "<b>ورود فقط با لینک:</b> کد اتاق تصادفی و حدس‌نزدنی است و میزبان می‌تواند اتاق را قفل کند.",
+  "<b>صادقانه بگوییم:</b> صدا و تصویر تا کلادفلر و از کلادفلر رمزنگاری‌شده‌اند، اما رمزنگاری سرتاسری واقعی (E2EE) نیست؛ کلادفلر وسط مسیر است."
  ]},
 en:{dir:"ltr",lang:"en",btn:"فارسی",title:"Khras — free group calls on Cloudflare",
  brand:"Khras",
  h1:'Khras — <span class="amber">free</span> group calls on Cloudflare',
  lead:"“Khras” means conversation in the Sistani (Zaboli) dialect. Run your own group audio/video room on Cloudflare — no account, no app install, just a link.",
  ctaDeploy:"Deploy to my Cloudflare",ctaCode:"View code on GitHub",
- heroNote:"Open source, MIT · up to 8 people · on Cloudflare's free plan · built entirely by AI",
+ heroNote:"Open source, MIT · up to 8 people · on Cloudflare's free plan",
  featH:"Features",featSub:"Everything a friendly group call needs, nothing extra.",
  howH:"How it works",howSub:"Three steps to a call.",n1:"1",n2:"2",n3:"3",
- s1h:"Create a room",s1p:"Deploy Khras to your own free Cloudflare account and create a room with a random code; the first person to enter becomes host and controls the room settings.",
- s2h:"Send the link",s2p:"Share the room link, code, or QR with your friends; the code alone also joins, and no account or install is needed.",
+ s1h:"Create a room",s1p:"Deploy Khras to your own free Cloudflare account and create a room with a random code.",
+ s2h:"Send the link",s2p:"Share the room link, code, or QR with your friends; no account or install needed.",
  s3h:"Talk",s3p:"Everyone previews themselves in the lobby; on joining, Cloudflare's SFU distributes audio and video to the rest.",
  hostH:"Self-host it",hostSub:"Three ways, from easy to technical. Full details are in the project README.",
  tagEasy:"Easiest",tagAuto:"Automatic",tagManual:"Manual",
@@ -209,7 +188,6 @@ en:{dir:"ltr",lang:"en",btn:"فارسی",title:"Khras — free group calls on Cl
  host3h:"Manual setup",host3p:"Put keys only as secrets, never in code; then deploy with wrangler.",
  privH:"Security & privacy, honestly",privSub:"No exaggeration — exactly what Khras does and does not do.",
  foot1:'Khras was inspired by <a href="https://github.com/meeting-rs/meeting.rs">meeting.rs</a>; it is an independent implementation and uses none of its code.',
- footAi:"This project was built from zero to finish entirely by AI.",
  foot2:'Open source under MIT · <a href="https://github.com/SPARKY-CR/khras">github.com/SPARKY-CR/khras</a>',
  feats:[
   ["bolt","High quality via SFU","Each phone sends audio and video once; Cloudflare's SFU distributes it to everyone else, saving mobile data."],
@@ -217,21 +195,16 @@ en:{dir:"ltr",lang:"en",btn:"فارسی",title:"Khras — free group calls on Cl
   ["chat","Chat with history","In-call chat with unread badges; rejoin and the room's messages are still there, cleared when the room empties."],
   ["screen","Screen sharing","Share your screen in a spotlight layout for everyone."],
   ["hand","Reactions & hand","Floating reactions and raise hand, like professional call apps."],
-  ["shield","End-to-end encryption, opt-in","Off by default; the host can turn on E2EE and a room password in the lobby settings. Private rooms need host approval, public rooms join directly by link or code."],
-  ["lock","Lock & hosting","The first person to enter is host: they set the options, lock the room, remove members, and can hand over hosting."],
-  ["qr","Join by link, code, or QR","Invite by QR generated on the phone itself, link, or room code; the code can also be typed in by hand, and no external service is involved."],
-  ["grid","Layouts for 1–8 people","From a two-person floating self-view to an eight-person grid and a spotlight layout for screen sharing; each name sits under its own tile."],
+  ["lock","Lock & hosting","The room owner sets options before others join, locks the room, and can hand over hosting."],
+  ["qr","QR & link invites","Invite by QR generated on the phone itself, link, or room code; no external service involved."],
   ["lang","Persian & English","Full Persian and English interface with correct direction for each."],
   ["phone","Install as an app","Installs on the phone like an app, no app store needed."]
  ],
  priv:[
-  "<b>End-to-end encryption is opt-in and off by default:</b> the host turns it on in the lobby settings; then audio, video and chat are locked on the phone, Cloudflare only moves locked packets, and the key rotates on every join and leave. Private rooms need host approval, public rooms join directly, and a room password is optional.",
-  "<b>Metadata is visible even with E2EE:</b> names, join/leave times and IPs are visible to Cloudflare; audio, video and chat content is not, in an encrypted room. With E2EE off, Cloudflare is in the middle and technically has access to the media.",
-  "<b>Unencrypted members carry a badge:</b> a browser without E2EE support joins unencrypted only by its own explicit choice, and the \u201cno end-to-end encryption\u201d badge is visible to everyone in the room; there is no silent unencrypted path.",
-  "<b>The first person to enter is host and owns the settings:</b> if you want the settings (E2EE, password, public/private) in your own hands, enter first. In a public room the room code is an invite: anyone with the code or link joins directly.",
-  "<b>Secrets stay server-side, and there is no recording:</b> call-center keys live only in the Worker and never reach the browser; Khras does not record or store calls and has no trackers or ads.",
-  "<b>The honest limit of web E2EE:</b> because the page comes from the server, trusting the page code is required; the code is open source so it can be checked, and any participant can record their own screen.",
-   "<b>Cost and the usage cap, honestly:</b> the free SFU+TURN allowance is 1,000 GB/month shared across the whole Cloudflare account; Khras's internal cap is an estimate (~17,000 participant-minutes, about 765 GB equivalent) checked when people join, so it is not a hard zero-bill guarantee: if the estimate trips late, a call in progress runs past it, or other account usage has consumed the allowance, a bill is possible. Turn on Cloudflare billing alerts."
+  "<b>Secrets stay server-side:</b> call-center keys live only in the Worker and never reach the browser.",
+  "<b>No recording:</b> Khras does not record or store calls, and has no trackers or ads.",
+  "<b>Link-only entry:</b> room codes are random and unguessable, and the host can lock the room.",
+  "<b>Honestly:</b> media is encrypted to and from Cloudflare, but this is not true end-to-end encryption (E2EE); Cloudflare is in the middle."
  ]}
 };
 function apply(code){
