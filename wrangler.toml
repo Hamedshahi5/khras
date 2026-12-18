@@ -1,7 +1,9 @@
 # Khras — Cloudflare Worker config.
 # This file is safe to commit: it contains no secrets and no personal data.
-# Secrets are set with `wrangler secret put` (or pasted on the
+# Secrets are set with `npx wrangler secret put` (or pasted on the
 # Deploy to Cloudflare setup page). See README "Setup".
+# The Telegram bot in bot/ is a separate Worker and is not deployed by this
+# config or by the Deploy to Cloudflare button.
 name = "khras"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"

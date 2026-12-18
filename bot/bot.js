@@ -9,10 +9,21 @@ const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 // Best-effort, per-isolate state (a Worker isolate may be recycled; this only
 // blunts Telegram retries and command spam, it is not a durable store).
-const seenUpdates = new Map(); // update_id -> timestamp
+// An update_id is recorded as seen ONLY after its reply was sent successfully:
+// if the send fails we answer 5xx so Telegram retries the same update, and the
+// retry must be processed, not deduped away.
+const seenUpdates = new Map(); // update_id -> timestamp (successful sends only)
+const inFlight = new Set(); // update_ids whose send is currently running
+const userHits = new Map(); // user_id -> [timestamps]
 const chatHits = new Map(); // chat_id -> [timestamps]
-const RATE_MAX = 5; // commands per chat per minute
+let globalHits = []; // [timestamps], all chats/users in this isolate
+const RATE_USER_MAX = 5; // successful commands per user per minute
+const RATE_CHAT_MAX = 10; // successful commands per chat per minute
+const RATE_GLOBAL_MAX = 60; // successful commands per isolate per minute
 const RATE_WINDOW_MS = 60_000;
+const SEND_TIMEOUT_MS = 8_000;
+const MAX_TRACKED_KEYS = 5_000; // hard bound on each rate/dedup map
+const MAX_SEEN_UPDATES = 2_000;
 
 function roomCode() {
   const rnd = new Uint32Array(12);
@@ -59,33 +70,69 @@ function appBase(env) {
   return u.origin;
 }
 
-function isDuplicate(updateId) {
-  if (typeof updateId !== "number") return false;
+function markSeen(updateId) {
+  if (typeof updateId !== "number") return;
   const now = Date.now();
-  if (seenUpdates.has(updateId)) return true;
+  seenUpdates.delete(updateId);
   seenUpdates.set(updateId, now);
-  if (seenUpdates.size > 2000) {
-    for (const [id, ts] of seenUpdates) {
-      if (now - ts > 10 * 60_000 || seenUpdates.size > 2000) seenUpdates.delete(id);
-      if (seenUpdates.size <= 2000) break;
+  // Bounded: drop expired entries first, then oldest (Map keeps insert order).
+  for (const [id, ts] of seenUpdates) {
+    if (seenUpdates.size <= MAX_SEEN_UPDATES) break;
+    if (now - ts > 10 * 60_000 || seenUpdates.size > MAX_SEEN_UPDATES) {
+      seenUpdates.delete(id);
     }
   }
-  return false;
 }
 
-function rateLimited(chatId) {
-  const now = Date.now();
-  const hits = (chatHits.get(chatId) || []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (hits.length >= RATE_MAX) { chatHits.set(chatId, hits); return true; }
-  hits.push(now);
-  chatHits.set(chatId, hits);
-  if (chatHits.size > 5000) {
-    for (const [id, ts] of chatHits) {
-      if (!ts.length || now - ts[ts.length - 1] >= RATE_WINDOW_MS) chatHits.delete(id);
-      if (chatHits.size <= 5000) break;
-    }
+// One bounded sliding-window counter map. Returns the recorded timestamp when
+// the hit is allowed, or null when the cap is already reached.
+function hit(map, key, max, now) {
+  const hits = (map.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (hits.length >= max) {
+    if (hits.length) { map.delete(key); map.set(key, hits); } else map.delete(key);
+    return null;
   }
-  return false;
+  hits.push(now);
+  map.delete(key); // refresh recency so eviction drops truly old keys first
+  map.set(key, hits);
+  if (map.size > MAX_TRACKED_KEYS) {
+    for (const [id, ts] of map) {
+      if (map.size <= MAX_TRACKED_KEYS) break;
+      if (!ts.length || now - ts[ts.length - 1] >= RATE_WINDOW_MS) map.delete(id);
+    }
+    while (map.size > MAX_TRACKED_KEYS) map.delete(map.keys().next().value);
+  }
+  return now;
+}
+
+function unhit(map, key, stamp) {
+  const hits = map.get(key);
+  if (!hits) return;
+  const i = hits.indexOf(stamp);
+  if (i >= 0) hits.splice(i, 1);
+  if (!hits.length) map.delete(key);
+}
+
+// Check-and-record against user, chat and global caps together. On any cap
+// the hits already recorded for this command are rolled back, so a blocked
+// command consumes no quota. Returns a refund() for the send-failure path:
+// a failed send must not eat quota either, or Telegram's retry of the same
+// update would eventually be rate-limited and dropped.
+function rateGate(userKey, chatKey) {
+  const now = Date.now();
+  globalHits = globalHits.filter((t) => now - t < RATE_WINDOW_MS);
+  if (globalHits.length >= RATE_GLOBAL_MAX) return null;
+  const userStamp = hit(userHits, userKey, RATE_USER_MAX, now);
+  if (userStamp === null) return null;
+  const chatStamp = hit(chatHits, chatKey, RATE_CHAT_MAX, now);
+  if (chatStamp === null) { unhit(userHits, userKey, userStamp); return null; }
+  globalHits.push(now);
+  return () => {
+    unhit(userHits, userKey, userStamp);
+    unhit(chatHits, chatKey, chatStamp);
+    const i = globalHits.indexOf(now);
+    if (i >= 0) globalHits.splice(i, 1);
+  };
 }
 
 async function send(env, payload) {
@@ -95,6 +142,9 @@ async function send(env, payload) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      // Never hang the webhook on a stuck Telegram connection: aborting lets
+      // us answer 5xx and Telegram retries the update.
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
   } catch (e) {
     console.error("telegram sendMessage network error");
@@ -129,34 +179,61 @@ export default {
     }
     let update;
     try { update = await request.json(); } catch (e) { return new Response("ok"); }
-    if (isDuplicate(update && update.update_id)) return new Response("ok");
+    const updateId = update && typeof update.update_id === "number" ? update.update_id : null;
+    // Already delivered successfully: ack so Telegram stops retrying.
+    if (updateId !== null && seenUpdates.has(updateId)) return new Response("ok");
+    // Same update is being sent right now (concurrent redelivery): ask
+    // Telegram to retry shortly; by then it is either seen or reprocessed.
+    if (updateId !== null && inFlight.has(updateId)) {
+      return new Response("retry", { status: 503 });
+    }
     const msg = update.message;
     if (!msg || !msg.chat || typeof msg.text !== "string") return new Response("ok");
 
     const parts = msg.text.trim().split(/\s+/);
-    const [rawCmd, addressedTo] = parts[0].split("@", 2);
-    const cmd = rawCmd.toLowerCase();
-    if (cmd !== "/start" && cmd !== "/help" && cmd !== "/khras" && cmd !== "/new") {
-      return new Response("ok");
-    }
+    // Strict command token: /name or /name@BotUsername, nothing else.
+    // (Splitting on "@" used to accept /khras@OurBot@evil and /khras@.)
+    const cmdMatch = /^\/(start|help|khras|new)(?:@([A-Za-z0-9_]+))?$/i.exec(parts[0]);
+    if (!cmdMatch) return new Response("ok");
+    const cmd = "/" + cmdMatch[1].toLowerCase();
+    const addressedTo = cmdMatch[2];
     // /khras@OtherBot is for another bot in the group: stay silent. With
     // BOT_USERNAME set we accept our own suffix; without it, bare only.
     if (addressedTo !== undefined) {
       const own = String(env.BOT_USERNAME || "").replace(/^@/, "").toLowerCase();
       if (!own || addressedTo.toLowerCase() !== own) return new Response("ok");
     }
-    if (rateLimited(msg.chat.id)) return new Response("ok");
+    const userKey = msg.from && msg.from.id !== undefined
+      ? "u:" + msg.from.id : "chat:" + msg.chat.id;
+    const refund = rateGate(userKey, "c:" + msg.chat.id);
+    if (!refund) return new Response("ok"); // spam: drop, no Telegram retry
     const reply = { chat_id: msg.chat.id, reply_to_message_id: msg.message_id };
 
+    // Send, then settle bookkeeping: success marks the update seen (dedup);
+    // failure refunds the rate quota and answers 5xx so Telegram retries the
+    // same update_id and the retry can actually deliver.
+    const deliver = async (payload) => {
+      if (updateId !== null) inFlight.add(updateId);
+      let ok = false;
+      try { ok = await send(env, payload); }
+      finally { if (updateId !== null) inFlight.delete(updateId); }
+      if (ok) {
+        if (updateId !== null) markSeen(updateId);
+        return new Response("ok");
+      }
+      refund();
+      return new Response("send failed; retry", { status: 502 });
+    };
+
     if (cmd === "/start" || cmd === "/help") {
-      await send(env, { ...reply,
+      return deliver({ ...reply,
         text: "سلام! برای ساخت اتاق تماس خراس بنویس:\n/khras\nیا با اسم دلخواه:\n/khras شب‌نشینی\n" +
           "توجه: اتاق به‌صورت پیش‌فرض رمزنگاری سرتاسری (E2EE) ندارد؛ اولین نفری که وارد شود میزبان می‌شود و تنظیمات اتاق، از جمله روشن‌کردن E2EE و رمز اتاق، دست اوست." });
-      return new Response("ok");
     }
 
     const base = appBase(env);
     if (!base) {
+      refund();
       console.error("APP_URL is not a valid https origin; refusing to post a link");
       return new Response("bot not configured", { status: 500 });
     }
@@ -167,12 +244,11 @@ export default {
     lines.push("⚠️ توجه: این اتاق به‌صورت پیش‌فرض رمزنگاری سرتاسری (E2EE) ندارد. " +
       "اولین نفری که وارد شود میزبان می‌شود و تنظیمات اتاق، از جمله روشن‌کردن E2EE و گذاشتن رمز، دست اوست؛ " +
       "اگر می‌خواهی تنظیمات دست خودت باشد، اول خودت وارد شو.");
-    await send(env, { ...reply,
+    return deliver({ ...reply,
       text: lines.join("\n"),
       reply_markup: { inline_keyboard: [[
         { text: "ورود به تماس", url: base + "/?room=" + roomCode() },
       ]] },
     });
-    return new Response("ok");
   },
 };

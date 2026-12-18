@@ -19,21 +19,26 @@
 | `WEBHOOK_SECRET` | یک رشته‌ی تصادفی بلند، مثل خروجی `openssl rand -hex 32` |
 
 چون این secretها در `bot/wrangler.toml` اجباری اعلام شده‌اند، دیپلوی اول باید
-آن‌ها را همراهش ببرد. یک فایل موقت بیرون از ریپو بسازید (هرگز داخل کد یا گیت نه):
+آن‌ها را همراهش ببرد. فایل موقت را با `mktemp` بسازید، پیش از نوشتن هر مقداری
+`chmod 600` کنید و مقدارها را با ورودی مخفی (`read -rs`) بگیرید تا نه در
+تاریخچه‌ی شل بمانند، نه در آرگومان دستوری دیده شوند. secret را هرگز با
+heredoc یا داخل ریپو ننویسید:
 
 ```bash
-cat > /tmp/khras-bot-secrets.env <<'EOF'
-BOT_TOKEN=<token-from-botfather>
-APP_URL=https://khras.example.workers.dev
-WEBHOOK_SECRET=<random-hex>
-EOF
-chmod 600 /tmp/khras-bot-secrets.env
+f=$(mktemp)
+chmod 600 "$f"
+read -rs BOT_TOKEN; echo
+read -r  APP_URL
+read -rs WEBHOOK_SECRET; echo
+printf 'BOT_TOKEN=%s\nAPP_URL=%s\nWEBHOOK_SECRET=%s\n' \
+  "$BOT_TOKEN" "$APP_URL" "$WEBHOOK_SECRET" > "$f"
+unset BOT_TOKEN APP_URL WEBHOOK_SECRET
 cd bot
-wrangler deploy --secrets-file /tmp/khras-bot-secrets.env
-rm /tmp/khras-bot-secrets.env
+npx wrangler deploy --secrets-file "$f"
+rm -f "$f"
 ```
 
-بعد از دیپلوی اول، عوض‌کردن هر secret با `wrangler secret put <NAME>` در همین پوشه انجام می‌شود.
+بعد از دیپلوی اول، عوض‌کردن هر secret با `npx wrangler secret put <NAME>` در همین پوشه انجام می‌شود (مقدار را با ورودی مخفی می‌خواهد).
 
 اختیاری ولی پیشنهادی برای گروه‌ها: نام کاربری ربات را در `bot/wrangler.toml`
 به‌صورت var بگذارید تا `/khras@YourBot` هم کار کند (دستور خطاب به ربات‌های دیگر
@@ -44,19 +49,26 @@ rm /tmp/khras-bot-secrets.env
 BOT_USERNAME = "YourBot"
 ```
 
-3. وب‌هوک را وصل کنید. توکن و secret را در کوئری نشانی نگذارید (در لاگ‌ها می‌مانند)؛
-secret در بدنه‌ی POST می‌رود و توکن از متغیر محیطی خوانده می‌شود:
+توجه: var فقط با دیپلوی دوباره اعمال می‌شود؛ بعد از گذاشتن یا عوض‌کردنش در
+همین پوشه `npx wrangler deploy` بزنید (secretها سر جایشان می‌مانند).
+
+3. وب‌هوک را وصل کنید. توکن و secret را نه در کوئری نشانی بگذارید (در لاگ‌ها
+می‌مانند) و نه در آرگومان `curl` (در فهرست پروسه‌ها دیده می‌شود)؛ هر دو از
+ورودی مخفی خوانده و با `curl -K -` از راه stdin به curl داده می‌شوند.
+`allowed_updates` را هم فقط روی `message` بگذارید تا تلگرام آپدیت اضافه نفرستد:
 
 ```bash
 read -rs BOT_TOKEN; echo
 read -rs WEBHOOK_SECRET; echo
-curl -sS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
-  --data-urlencode "url=https://khras-bot.example.workers.dev/" \
-  --data-urlencode "secret_token=${WEBHOOK_SECRET}"
+printf 'url = "https://api.telegram.org/bot%s/setWebhook"\ndata-urlencode = "url=https://khras-bot.example.workers.dev/"\ndata-urlencode = "secret_token=%s"\ndata-urlencode = "allowed_updates=[\\"message\\"]"\n' \
+  "$BOT_TOKEN" "$WEBHOOK_SECRET" | curl -sS -K -
+echo
 unset BOT_TOKEN WEBHOOK_SECRET
 ```
 
-نشانی وب‌هوک باید نشانی واقعی Worker ربات شما باشد (خروجی `wrangler deploy` نشانش می‌دهد).
+پاسخ باید `"ok":true` داشته باشد؛ اگر نداشت، وب‌هوک وصل نشده است و خطای داخل
+پاسخ را برطرف کنید و دوباره بزنید. نشانی وب‌هوک باید نشانی واقعی Worker ربات
+شما باشد (خروجی `wrangler deploy` نشانش می‌دهد).
 
 4. ربات را به گروه اضافه کنید؛ هرکس `/khras` بزند (یا `/khras شب‌نشینی` با اسم دلخواه)، لینک اتاق تازه در گروه می‌آید.
 
@@ -83,21 +95,26 @@ the room settings, including turning E2EE on and setting a room password.
 | `WEBHOOK_SECRET` | a long random string, e.g. the output of `openssl rand -hex 32` |
 
 Because these are declared as required in `bot/wrangler.toml`, the first deploy
-must carry them along. Use a temporary file outside the repo (never in code or git):
+must carry them along. Create the temporary file with `mktemp`, `chmod 600` it
+before writing any value, and read values with hidden input (`read -rs`) so
+they land neither in shell history nor in any command's arguments. Never write
+secrets with a heredoc or inside the repo:
 
 ```bash
-cat > /tmp/khras-bot-secrets.env <<'EOF'
-BOT_TOKEN=<token-from-botfather>
-APP_URL=https://khras.example.workers.dev
-WEBHOOK_SECRET=<random-hex>
-EOF
-chmod 600 /tmp/khras-bot-secrets.env
+f=$(mktemp)
+chmod 600 "$f"
+read -rs BOT_TOKEN; echo
+read -r  APP_URL
+read -rs WEBHOOK_SECRET; echo
+printf 'BOT_TOKEN=%s\nAPP_URL=%s\nWEBHOOK_SECRET=%s\n' \
+  "$BOT_TOKEN" "$APP_URL" "$WEBHOOK_SECRET" > "$f"
+unset BOT_TOKEN APP_URL WEBHOOK_SECRET
 cd bot
-wrangler deploy --secrets-file /tmp/khras-bot-secrets.env
-rm /tmp/khras-bot-secrets.env
+npx wrangler deploy --secrets-file "$f"
+rm -f "$f"
 ```
 
-After the first deploy, change any secret with `wrangler secret put <NAME>` from this folder.
+After the first deploy, change any secret with `npx wrangler secret put <NAME>` from this folder (it prompts with hidden input).
 
 Optional but recommended for groups: set the bot username as a var in
 `bot/wrangler.toml` so `/khras@YourBot` also works (commands addressed to other
@@ -108,19 +125,26 @@ bots are always ignored; without the var only bare `/khras` is accepted):
 BOT_USERNAME = "YourBot"
 ```
 
+Note: a var only takes effect on redeploy; after setting or changing it, run
+`npx wrangler deploy` from this folder (secrets stay in place).
+
 3. Point the webhook at the bot worker. Never put the token or secret in a URL
-query string (they end up in logs); the secret goes in the POST body and the
-token is read from an environment variable:
+query string (they end up in logs) or in `curl`'s arguments (visible in the
+process list); both are read with hidden input and handed to curl on stdin via
+`curl -K -`. Set `allowed_updates` to `message` only so Telegram sends nothing
+extra:
 
 ```bash
 read -rs BOT_TOKEN; echo
 read -rs WEBHOOK_SECRET; echo
-curl -sS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
-  --data-urlencode "url=https://khras-bot.example.workers.dev/" \
-  --data-urlencode "secret_token=${WEBHOOK_SECRET}"
+printf 'url = "https://api.telegram.org/bot%s/setWebhook"\ndata-urlencode = "url=https://khras-bot.example.workers.dev/"\ndata-urlencode = "secret_token=%s"\ndata-urlencode = "allowed_updates=[\\"message\\"]"\n' \
+  "$BOT_TOKEN" "$WEBHOOK_SECRET" | curl -sS -K -
+echo
 unset BOT_TOKEN WEBHOOK_SECRET
 ```
 
-The webhook URL must be your bot Worker's real URL (printed by `wrangler deploy`).
+The response must contain `"ok":true`; if it does not, the webhook is not set —
+fix the error in the response and run it again. The webhook URL must be your
+bot Worker's real URL (printed by `wrangler deploy`).
 
 4. Add the bot to your group; anyone sending `/khras` (or `/khras movie night` for a titled room) gets a fresh room link.

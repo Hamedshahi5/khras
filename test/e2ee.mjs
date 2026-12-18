@@ -73,4 +73,46 @@ const wrong = new Function(m[1] + "; return KhrasE2EE;")();
 wrong.setEpoch(1002, crypto.getRandomValues(new Uint8Array(32)));
 assert.equal(await wrong.decryptFrame(alice, newEnc), null, "wrong key fails");
 
+
+// چت با AAD اتاق/فرستنده/دوره و ضد بازپخش IV
+{
+  const ctx = { room: "ROOM123456", sender: "alice-id" };
+  const enc2 = await core.encryptChat("پیام بسته", ctx);
+  assert.equal(await core.decryptChat(enc2, { room: "ROOM123456", sender: "mallory" }),
+    null, "chat AAD sender mismatch rejected");
+  assert.equal(await core.decryptChat(enc2, { room: "OTHER12345", sender: "alice-id" }),
+    null, "chat AAD room mismatch rejected");
+  assert.equal(await core.decryptChat(enc2, ctx), "پیام بسته", "chat AAD match decrypts");
+  assert.equal(await core.decryptChat(enc2, ctx), null, "chat iv replay rejected");
+  assert.equal(await core.decryptChat(enc2, ctx, { allowReplay: true }), "پیام بسته",
+    "chat history replay explicitly allowed");
+}
+// بازپخش فریم، فریم خیلی کوچک و دوره‌ی کهنه
+{
+  const fresh = new Function(m[1] + "; return KhrasE2EE;")();
+  fresh.setEpoch(2001, crypto.getRandomValues(new Uint8Array(32)));
+  const encF = await fresh.encryptFrame(alice, frame, false);
+  assert.deepEqual([...await fresh.decryptFrame(alice, encF)], [...frame]);
+  assert.equal(await fresh.decryptFrame(alice, encF), null, "frame replay rejected");
+  // فریم ویدیوی خیلی کوچک: پیشوند باز کوتاه‌تر از آفست‌های معمول است.
+  const tiny = new Uint8Array([0x00, 0x00, 0x01, 0x65, 0x88]);
+  const encTiny = await fresh.encryptFrame(alice, tiny, true);
+  assert.deepEqual([...await fresh.decryptFrame(alice, encTiny)], [...tiny],
+    "tiny frame alternate offset decrypts");
+  const tinyAudio = new Uint8Array([0x78]);
+  const encTinyAudio = await fresh.encryptFrame(audio, tinyAudio, false);
+  assert.deepEqual([...await fresh.decryptFrame(audio, encTinyAudio)], [...tinyAudio],
+    "tiny audio frame decrypts");
+  fresh.setEpochStale(true);
+  assert.equal(await fresh.encryptFrame(alice, frame, false), null,
+    "stale epoch blocks frame encrypt");
+  assert.equal(await fresh.encryptChat("سلام", { room: "R", sender: "alice-id" }), null,
+    "stale epoch blocks chat encrypt");
+  fresh.setEpoch(2002, crypto.getRandomValues(new Uint8Array(32)));
+  assert.equal(fresh.isEpochStale(), false, "new epoch clears stale");
+  const encNew = await fresh.encryptFrame(alice, frame, false);
+  assert.deepEqual([...await fresh.decryptFrame(alice, encNew)], [...frame],
+    "frame works after stale cleared by new epoch");
+}
+
 console.log("e2ee unit: all passed");

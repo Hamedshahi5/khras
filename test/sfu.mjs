@@ -88,10 +88,27 @@ try {
   check("unauthorized api/session rejected 403", bad.status === 403, "status=" + bad.status);
 
   const ice = await api("/api/ice", authA);
-  const schemes = (ice.data?.iceServers || []).flatMap((s) =>
+  const iceServers = ice.data?.iceServers || [];
+  const schemes = iceServers.flatMap((s) =>
     (Array.isArray(s.urls) ? s.urls : [s.urls]).map((u) => String(u).split(":")[0]));
   check("api/ice returns ICE servers", ice.status === 200 && schemes.length > 0,
     "status=" + ice.status + " schemes=" + schemes.join(","));
+  // TURN is optional: only assert its shape when the Worker actually returns
+  // TURN servers (or when the caller says this deployment must have TURN).
+  const turnServers = iceServers.filter((srv) =>
+    (Array.isArray(srv.urls) ? srv.urls : [srv.urls])
+      .some((u) => String(u).startsWith("turn:") || String(u).startsWith("turns:")));
+  if (turnServers.length) {
+    check("TURN servers carry credentials",
+      turnServers.every((srv) => !!srv.username && !!srv.credential),
+      "turnServers=" + turnServers.length);
+  } else if (process.env.KHRAS_EXPECT_TURN === "1") {
+    check("TURN configured (KHRAS_EXPECT_TURN=1)", false,
+      "no turn:/turns: URL in api/ice response");
+  } else {
+    console.log("SKIP turn: no TURN servers configured on this worker " +
+      "(set KHRAS_EXPECT_TURN=1 to require TURN)");
+  }
 
   const session = await api("/api/session", authA);
   check("api/session creates a real SFU session",
@@ -103,8 +120,10 @@ try {
     sessionDescription: { type: "offer", sdp: "v=0\r\nfake-sdp\r\n" },
     tracks: [{ mid: "0", slot: "audio" }],
   });
-  check("publish with fake SDP is an SFU error, not a worker 500",
-    pub.status >= 400 && pub.status !== 500,
+  // Specific expectation: the SFU rejects the fake SDP with 400. A 403 here
+  // would mean our own auth/session locking broke, not that the SFU answered.
+  check("publish with fake SDP is rejected by the SFU with 400 (not 403/500)",
+    pub.status === 400,
     "status=" + pub.status + " error=" + (pub.data?.errorCode || pub.data?.error || "-"));
 
   // پیام published جعلی از مرورگر نباید اعلام شود (نام track را سرور می‌سازد).

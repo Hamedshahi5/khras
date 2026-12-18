@@ -20,9 +20,12 @@
   "name": "khras",
   "private": true,
   "scripts": {
-    "deploy": "wrangler deploy",
+    "deploy": "npx wrangler deploy",
     "setup": "./setup.sh",
-    "test": "node test/bot.mjs && node test/e2ee.mjs && node test/password.mjs && ./setup.sh --self-test"
+    "test": "node test/bot.mjs && node test/e2ee.mjs && node test/password.mjs && node test/audit.mjs && ./setup.sh --self-test"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
 }

@@ -44,6 +44,9 @@ function makeRoom(envExtra = {}) {
       put: async (k, v) => { store.set(k, v); },
       delete: async (k) => { store.delete(k); },
       deleteAll: async () => { store.clear(); },
+      list: async ({ prefix } = {}) => new Map(
+        [...store.entries()].filter(([k]) => !prefix || k.startsWith(prefix))),
+      getAlarm: async () => alarms.length ? alarms[alarms.length - 1] : null,
       setAlarm: async (t) => { alarms.push(t); },
     },
     getWebSockets: () => sockets.slice(),
@@ -74,7 +77,11 @@ function addSocket(h, srcHash = "src-" + (++sockSeq)) {
 const send = (room, ws, msg) => room.webSocketMessage(ws, JSON.stringify(msg));
 const join = (room, ws, msg = {}) => send(room, ws, Object.assign({ type: "join", name: "مهمان" }, msg));
 const got = (ws, type) => ws.inbox.filter((m) => m.type === type);
-const pub = (x) => ({ kty: "EC", crv: "P-256", x, y: x + "-y" });
+const pub = (x) => {
+  const coord = (v) => (v + "A".repeat(43)).slice(0, 43);
+  return { kty: "EC", crv: "P-256", x: coord(x), y: coord(x + "y") };
+};
+const pubKeyOf = (x) => pub(x).x + "." + pub(x).y;
 
 // (1) ورود هم‌زمان: دقیقاً یک میزبان و سقف نفرات
 {
@@ -178,7 +185,7 @@ const pub = (x) => ({ kty: "EC", crv: "P-256", x, y: x + "-y" });
   // اخراج: لغو تأیید + ممنوعیت کلید و منبع
   await send(h.room, host, { type: "kick", id: withToken.att.id });
   check("kick revokes approved pub",
-    !(h.store.get("approvedPubs") || []).includes("guestx.guestx-y"));
+    !(h.store.get("approvedPubs") || []).includes(pubKeyOf("guestx")));
   await h.room.webSocketClose(withToken);
   const bannedPub = addSocket(h, "other-src");
   await join(h.room, bannedPub, { e2eePub: pub("guestx"), e2eeCapable: true,
@@ -245,7 +252,7 @@ const pub = (x) => ({ kty: "EC", crv: "P-256", x, y: x + "-y" });
   await join(h.room, guest, { e2eePub: pub("pgx"), e2eeCapable: true });
   check("public e2ee guest joins directly without resume token",
     got(guest, "welcome").length === 1 && !got(guest, "welcome")[0].resumeToken
-    && !(h.store.get("approvedPubs") || []).includes("pgx.pgx-y"));
+    && !(h.store.get("approvedPubs") || []).includes(pubKeyOf("pgx")));
 }
 
 // (6) نزدیک‌ترین مهلت هشدار
@@ -473,6 +480,334 @@ check("client stores resume token per room in sessionStorage",
   check("client cleanName regex keeps \\u escapes in served page",
     page.includes("[\\u0000-\\u001f"));
 }
+
+
+// --- رگرسیون‌های ممیزی هسته (اخراج، سقف مصرف، اشتراک، نرخ، صف، دوره) ---
+{
+  // (1) اخراج: توکن همان لحظه باطل، پیام بعدی نادیده، بستن track روی SFU
+  const h = makeRoom();
+  const host = addSocket(h, "kick-host");
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h, "kick-guest");
+  await join(h.room, guest, { name: "مهمان" });
+  const gAtt = guest.deserializeAttachment();
+  Object.assign(gAtt, { sessionId: "guestsess1",
+    tracks: [{ trackName: gAtt.id + "-audio", kind: "audio", slot: "audio", mid: "0" }] });
+  guest.serializeAttachment(gAtt);
+  const realFetch = globalThis.fetch;
+  const sfuCalls = [];
+  globalThis.fetch = async (url, opts) => {
+    sfuCalls.push({ url: String(url), body: opts && opts.body });
+    return Response.json({ tracks: [] });
+  };
+  try {
+    await send(h.room, host, { type: "kick", id: guest.att.id });
+  } finally { globalThis.fetch = realFetch; }
+  check("kick invalidates token immediately", guest.att.token === null && guest.att.tokenExp === 0);
+  check("kick best-effort SFU tracks/close force",
+    sfuCalls.some((c) => c.url.includes("/sessions/guestsess1/tracks/close")
+      && JSON.parse(c.body).force === true
+      && JSON.parse(c.body).tracks[0].mid === "0"));
+  const chatsBefore = got(host, "chat").length;
+  await send(h.room, guest, { type: "chat", text: "سلام" });
+  check("closed-handled socket messages ignored", got(host, "chat").length === chatsBefore);
+}
+{
+  // (2) سقف مصرف وسط تماس با ping و در APIها
+  const h = makeRoom();
+  const host = addSocket(h);
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h);
+  await join(h.room, guest, { name: "مهمان" });
+  usageMinutesVal = 999999;
+  await send(h.room, host, { type: "ping" });
+  check("usage cap on ping notifies and closes peers",
+    got(host, "usage-cap").length === 1 && got(guest, "usage-cap").length === 1
+    && host.closed === 1013 && guest.closed === 1013);
+  const env = makeEnv();
+  for (const path of ["/api/ice", "/api/publish", "/api/subscribe", "/api/renegotiate"]) {
+    const res = await worker.fetch(new Request("https://khras.example" + path, {
+      method: "POST",
+      headers: { Origin: "https://khras.example", "Content-Type": "application/json",
+        Authorization: "Bearer x" },
+      body: JSON.stringify({ room: "AUDITROOM1", id: "someone", sessionId: "session123" }),
+    }), env);
+    check("usage cap enforced on " + path, res.status === 429);
+  }
+  usageMinutesVal = 0;
+}
+{
+  // (3)+(10) اشتراک تکراری، track تهی، شمارنده‌ی شکست انتشار/مذاکره
+  const h = makeRoom();
+  roomsByName.set("AUDITROOM2", h.room);
+  const host = addSocket(h);
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h);
+  await join(h.room, guest, { name: "مهمان" });
+  const hw = got(host, "welcome")[0];
+  const hAtt = host.deserializeAttachment();
+  Object.assign(hAtt, { sessionId: "hostsession2", tracks: [] });
+  host.serializeAttachment(hAtt);
+  const gAtt = guest.deserializeAttachment();
+  Object.assign(gAtt, { sessionId: "guestsession2",
+    tracks: [{ trackName: gAtt.id + "-audio", kind: "audio", slot: "audio", mid: "1" }] });
+  guest.serializeAttachment(gAtt);
+  const env = makeEnv();
+  const realFetch = globalThis.fetch;
+  let subCalls = 0, sfuFail = false;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("rtc.live.cloudflare.com")) {
+      if (sfuFail) return Response.json({ error: "sfu" }, { status: 500 });
+      subCalls++;
+      return Response.json({ tracks: [{ mid: "5" }] });
+    }
+    return realFetch(url);
+  };
+  const api = (path, body) => worker.fetch(new Request("https://khras.example" + path, {
+    method: "POST",
+    headers: { Origin: "https://khras.example", "Content-Type": "application/json",
+      Authorization: "Bearer " + hw.token },
+    body: JSON.stringify(Object.assign({ room: "AUDITROOM2", id: hw.id }, body)),
+  }), env);
+  try {
+    const subBody = { sessionId: "hostsession2",
+      tracks: [{ sessionId: "guestsession2", trackName: gAtt.id + "-audio" }] };
+    const first = await api("/api/subscribe", subBody);
+    const second = await api("/api/subscribe", subBody);
+    const secondData = await second.json();
+    check("subscribe dedupes same track per session",
+      first.status === 200 && secondData.deduped === true && subCalls === 1);
+    const nullTrack = await api("/api/subscribe",
+      { sessionId: "hostsession2", tracks: [null] });
+    check("subscribe null track is 400 not 500", nullTrack.status === 400);
+    sfuFail = true;
+    await api("/api/publish", { sessionId: "hostsession2",
+      sessionDescription: { type: "offer", sdp: "v=0" },
+      tracks: [{ mid: "0", slot: "audio" }] });
+    check("publish failure counter increments", (host.att.publishFailCount || 0) === 1);
+    await api("/api/renegotiate", { sessionId: "hostsession2",
+      sessionDescription: { type: "answer", sdp: "v=0" } });
+    check("renegotiate failure counter increments",
+      (host.att.renegotiateFailCount || 0) === 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    roomsByName.delete("AUDITROOM2");
+  }
+}
+{
+  // (4) سقف پایدار هر منبع برای ICE/session از مسیر rate DO
+  const env = makeEnv();
+  const seenKeys = [];
+  env.ROOMS = {
+    idFromName: (n) => n,
+    get: () => ({
+      fetch: async (url, opts) => {
+        const u = new URL(url);
+        if (u.pathname === "/usage-get") return Response.json({ minutes: 0 });
+        if (u.pathname === "/rate") {
+          const body = JSON.parse(opts.body);
+          seenKeys.push(body.key + ":" + body.limit + ":" + body.windowMs);
+          return Response.json({ ok: !(body.key.startsWith("ice:") || body.key.startsWith("session:")) });
+        }
+        return Response.json({ ok: false }, { status: 404 });
+      },
+    }),
+  };
+  for (const path of ["/api/ice", "/api/session"]) {
+    const res = await worker.fetch(new Request("https://khras.example" + path, {
+      method: "POST",
+      headers: { Origin: "https://khras.example", "Content-Type": "application/json",
+        Authorization: "Bearer x", "CF-Connecting-IP": "203.0.113.9" },
+      body: JSON.stringify({ room: "AUDITROOM1", id: "someone" }),
+    }), env);
+    check("per-source rate limit on " + path, res.status === 429);
+  }
+  check("ice/session rate windows are 30/h and 60/h",
+    seenKeys.some((k) => k.startsWith("ice:") && k.endsWith(":30:3600000"))
+    && seenKeys.some((k) => k.startsWith("session:") && k.endsWith(":60:3600000")));
+  check("joinroom shared bucket raised", src.includes('"joinroom:" + room, 600, 600000'));
+}
+{
+  // (5) رد سریع غیرمیزبان و سقف پیام ناشناخته
+  const h = makeRoom();
+  const host = addSocket(h);
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h);
+  await join(h.room, guest, { name: "مهمان" });
+  await send(h.room, guest, { type: "settings", settings: { chatOn: false } });
+  check("non-host locked type fast-rejected",
+    got(guest, "forbidden").length === 1 && got(host, "room-settings").length === 0);
+  for (let i = 0; i < 25; i++) await send(h.room, guest, { type: "mystery" });
+  check("unknown message rate capped", (guest.att.unknownTimes || []).length === 20);
+  check("pre-lock rate limit present", src.includes('"lockedTimes", 180, 60000'));
+}
+{
+  // (6) خنک‌شدن رد و اخراج منتظر
+  const h = makeRoom();
+  const host = addSocket(h, "cd-host");
+  await join(h.room, host, { name: "میزبان", settings: { e2ee: true, publicRoom: false },
+    e2eePub: pub("cdhx"), e2eeCapable: true });
+  const g1 = addSocket(h, "cd-guest");
+  await join(h.room, g1, { e2eePub: pub("cdg1"), e2eeCapable: true });
+  await send(h.room, host, { type: "reject", id: g1.att.id });
+  const g2 = addSocket(h, "cd-guest");
+  await join(h.room, g2, { e2eePub: pub("cdg2"), e2eeCapable: true });
+  check("reject cooldown blocks same source",
+    got(g2, "rejected").some((m) => m.cooldown) && got(g2, "pending").length === 0);
+  const g3 = addSocket(h, "cd-other");
+  await join(h.room, g3, { e2eePub: pub("cdg3"), e2eeCapable: true });
+  check("other source still queues", got(g3, "pending").length === 1);
+  await send(h.room, host, { type: "kick", id: g3.att.id });
+  check("host can kick pending (ban)",
+    got(g3, "kicked").length === 1 && h.room.pendingList().length === 0);
+  const g4 = addSocket(h, "cd-other");
+  await join(h.room, g4, { e2eePub: pub("cdg4"), e2eeCapable: true });
+  check("kicked pending source banned", got(g4, "banned").length === 1);
+}
+{
+  // (7) تغییر وضعیت بدون‌رمزنگاری در بازگشت، تأیید تازه می‌خواهد
+  const h = makeRoom();
+  const host = addSocket(h, "rp-host");
+  await join(h.room, host, { name: "میزبان", settings: { e2ee: true, publicRoom: false },
+    e2eePub: pub("rphx"), e2eeCapable: true });
+  const guest = addSocket(h, "rp-guest");
+  await join(h.room, guest, { e2eePub: pub("rpgx"), e2eeCapable: false, e2eePlain: true });
+  await send(h.room, host, { type: "approve", id: guest.att.id });
+  const token = got(guest, "welcome")[0].resumeToken;
+  await h.room.webSocketClose(guest);
+  const same = addSocket(h, "rp-guest");
+  await join(h.room, same, { e2eePub: pub("rpgx"), e2eeCapable: false,
+    e2eePlain: true, resumeToken: token });
+  check("resume with same plain state direct", got(same, "welcome").length === 1);
+  const token2 = got(same, "welcome")[0].resumeToken;
+  await h.room.webSocketClose(same);
+  const flipped = addSocket(h, "rp-guest");
+  await join(h.room, flipped, { e2eePub: pub("rpgx"), e2eeCapable: true,
+    e2eePlain: false, resumeToken: token2 });
+  check("resume plain-state change needs re-approval",
+    got(flipped, "pending").length === 1 && got(flipped, "welcome").length === 0);
+}
+{
+  // (8)+(9)+(13) رله‌ی دوره و اعتبارسنجی کلید عمومی
+  const h = makeRoom();
+  const host = addSocket(h, "ep-host");
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h, "ep-guest");
+  await join(h.room, guest, { name: "مهمان" });
+  await send(h.room, host, { type: "e2ee-epoch", to: guest.att.id, epoch: 1, seq: 1,
+    iv: "AAAAAAAAAAAAAAAA", ct: "AAAAAAAAAAAAAAAAAAAAAA" });
+  check("epoch relay blocked in non-e2ee room", got(guest, "e2ee-epoch").length === 0);
+
+  const h2 = makeRoom();
+  const host2 = addSocket(h2, "ep2-host");
+  await join(h2.room, host2, { name: "میزبان", settings: { e2ee: true, publicRoom: true },
+    e2eePub: pub("ep2hx"), e2eeCapable: true });
+  const guest2 = addSocket(h2, "ep2-guest");
+  await join(h2.room, guest2, { e2eePub: pub("ep2gx"), e2eeCapable: true });
+  await send(h2.room, host2, { type: "e2ee-epoch", to: guest2.att.id, epoch: 7,
+    iv: "AAAAAAAAAAAAAAAA", ct: "AAAAAAAAAAAAAAAAAAAAAA" });
+  check("epoch relay requires seq", got(guest2, "e2ee-epoch").length === 0);
+  await send(h2.room, host2, { type: "e2ee-epoch", to: guest2.att.id, epoch: 7, seq: 1,
+    iv: "AAAAAAAAAAAAAAAA", ct: "AAAAAAAAAAAAAAAAAAAAAA" });
+  check("epoch relay with seq in e2ee room", got(guest2, "e2ee-epoch").length === 1);
+  const plain = addSocket(h2, "ep2-plain");
+  await join(h2.room, plain, { e2eePub: pub("ep2px"), e2eeCapable: false, e2eePlain: true });
+  await send(h2.room, plain, { type: "e2ee-epoch", to: guest2.att.id, epoch: 8, seq: 1,
+    iv: "AAAAAAAAAAAAAAAA", ct: "AAAAAAAAAAAAAAAAAAAAAA" });
+  check("epoch relay blocked from plain sender", got(guest2, "e2ee-epoch").length === 1);
+  const badPub = addSocket(h2, "ep2-bad");
+  await join(h2.room, badPub, { e2eePub: { kty: "EC", crv: "P-256", x: "short", y: "short" },
+    e2eeCapable: true });
+  check("pubkey fixed-length base64url validated", badPub.att.e2eePub === null);
+}
+{
+  // (11) تغییر رمز صف منتظرها را پاک می‌کند
+  const h = makeRoom();
+  const host = addSocket(h, "pw-host");
+  await join(h.room, host, { name: "میزبان", settings: { e2ee: true, publicRoom: false },
+    e2eePub: pub("pwhx"), e2eeCapable: true });
+  const guest = addSocket(h, "pw-guest");
+  await join(h.room, guest, { e2eePub: pub("pwgx"), e2eeCapable: true });
+  check("guest pending before password change", got(guest, "pending").length === 1);
+  await send(h.room, host, { type: "set-password", password: "new-pass" });
+  check("password change clears pending queue",
+    got(guest, "host-left").some((m) => m.reason === "password-changed")
+    && h.room.pendingList().length === 0);
+}
+{
+  // (12) پاک‌سازی کلیدهای نرخ با alarm و (18) سقف متن رمز چت
+  const h = makeRoom();
+  h.store.set("rate:old", { count: 5, reset: Date.now() - 1000 });
+  const future = Date.now() + 60000;
+  h.store.set("rate:new", { count: 1, reset: future });
+  await h.room.alarm();
+  check("rate DO alarm deletes expired keys",
+    !h.store.has("rate:old") && h.store.has("rate:new")
+    && Math.abs(h.alarms[h.alarms.length - 1] - future) < 5000);
+  const host = addSocket(h);
+  await join(h.room, host, { name: "میزبان" });
+  const guest = addSocket(h);
+  await join(h.room, guest, { name: "مهمان" });
+  await send(h.room, guest, { type: "chat",
+    enc: { epoch: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(3000) } });
+  check("chat ciphertext cap raised to 4096",
+    got(host, "chat").some((m) => m.enc && m.enc.ct.length === 3000));
+}
+// (13)-(29) کلاینت (بررسی منبع)
+check("client epoch seq required",
+  src.includes("if (!Number.isInteger(msg.seq) || msg.seq < 1) return;"));
+check("distributor tie-break joinedAt then id",
+  src.includes("(a.joinedAt - b.joinedAt) || (a.id < b.id"));
+check("sync membership diff rotates and verifies",
+  src.includes("if (membershipChanged)") && src.includes("updateVerifyCode();"));
+check("epoch stale on welcome blocks chat and media",
+  src.includes("epochStale = true; epochReady = false;")
+  && src.includes("if (epochStale) { setStatus(t(\"e2eeChatWaitKey\")); return; }")
+  && src.includes('workerPost({ type: "stale", stale: true })')
+  && src.includes("scheduleRotate(true)"));
+check("chat placeholder appends before decrypt",
+  src.indexOf("list.appendChild(div);") < src.indexOf("await KhrasE2EE.decryptChat(msg.enc,"));
+check("lockedChats cleared on history replace", src.includes("lockedChats = [];"));
+check("chat ciphertext length validated pre-send",
+  src.includes("enc.ct.length > 4096") && src.includes('t("chatTooLong")'));
+check("chat AAD room sender contexts",
+  src.includes("{ room: room, sender: myId }")
+  && src.includes("{ room: room, sender: msg.from }")
+  && src.includes("{ room: room, sender: item.msg.from }"));
+check("plain chat marked in UI", src.includes('t("plainChatBadge")'));
+check("plain warning honest fa/en",
+  src.includes("درست نمی‌شنوی، نمی‌بینی و نمی‌خونی")
+  && src.includes("will not properly hear, see, or read the encrypted peers"));
+check("flip generation token", src.includes("var gen = ++flipGen;")
+  && src.includes("gen !== flipGen"));
+check("pip button check before pointer recording",
+  src.indexOf('if (e.target.closest("button")) return;') <
+  src.indexOf("pointers.set(e.pointerId"));
+check("dock narrow shrink + lobby landscape",
+  src.includes("@media (max-width:380px)")
+  && src.includes("@media (orientation:landscape) and (max-height:500px)")
+  && src.includes("#lobbyBar { max-height:calc(100dvh - 76px); overflow-y:auto;"));
+check("terminal join failures return to lobby preserving room",
+  src.includes('msg.type === "full" || msg.type === "locked" || msg.type === "usage-cap"')
+  && src.includes('"?room=" + encodeURIComponent(room) + location.hash'));
+check("setStatus empty hides toast",
+  src.includes('if (!text) {') && src.includes('$("toast").classList.remove("show");'));
+check("warning single-flight cancel",
+  src.includes("if (e2eeWarnPromise)") && src.includes("function cancelPlainWarn()"));
+check("multiple screen shares own rows + audio-only hides spotlight",
+  src.includes('"repeat(" + spots.length + ", minmax(0, 1fr)) 104px"')
+  && src.includes("#grid.audio-only .tile.spot { display:none; }"));
+check("PC restart clears remote tracks + one analyser",
+  src.includes("entry.stream.removeTrack(tr)")
+  && src.includes("analysers = analysers.filter(function (a) { return a.tile === localTile; })")
+  && src.includes("if (a.tile !== tile) return true;"));
+check("landscape labels, usage hide 40, pip clamp reserve",
+  src.includes(".tile.last-row .label { bottom:calc(88px")
+  && src.includes("width:40px;\n               height:40px; min-width:40px")
+  && src.includes("innerHeight - h - 156"));
+check("language switch refreshes dynamic labels + bidi plaintext",
+  src.includes("renderPeople();") && src.includes("unicode-bidi:plaintext"));
+
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

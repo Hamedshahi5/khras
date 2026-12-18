@@ -83,6 +83,17 @@ svg.icn{width:24px;height:24px;color:var(--amber);stroke:var(--amber);fill:none;
   <p class="note" data-i18n="heroNote">متن‌باز با مجوز MIT · تا ۸ نفر · روی پلن رایگان کلادفلر</p>
 </div></div>
 
+<noscript><section><div class="wrap"><div class="privacy">
+  <h2>خراس (Khras)</h2>
+  <p>اتاق تماس صوتی و تصویری گروهیِ متن‌باز روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. تا ۸ نفر، فارسی و انگلیسی، لابی پیش‌نمایش، چت، اشتراک صفحه و ورود با لینک، کد یا کیو‌آر.</p>
+  <p>رمزنگاری سرتاسری (E2EE) اختیاری و پیش‌فرض خاموش است؛ میزبان روشنش می‌کند. وقتی خاموش است کلادفلر از نظر فنی به محتوای صدا، تصویر و چت دسترسی دارد. اولین واردشونده میزبان و صاحب تنظیمات است.</p>
+  <p>هزینه: سهمیه‌ی رایگان SFU و TURN ماهی ۱۰۰۰ گیگابایت و مشترک کل حساب است؛ سقف مصرف داخلی خراس برآوردی است (حدود ۷۶۵ گیگابایت معادل) و تضمین قطعیِ صورتحساب صفر نیست — اگر برآورد دیر عمل کند یا مصرف دیگری سهمیه را خورده باشد، امکان هزینه هست.</p>
+  <p dir="ltr" lang="en">Khras is an open-source group audio/video call room on Cloudflare — no account, no app install, just a link. Up to 8 people, Persian and English, preview lobby, chat, screen sharing, join by link, code, or QR. End-to-end encryption is opt-in and off by default; with it off, Cloudflare technically has access to audio, video and chat content. The first person to enter is host. Cost: the free SFU+TURN allowance is 1,000 GB/month shared across the whole account; Khras's internal usage cap is an estimate (~765 GB equivalent), not a hard zero-bill guarantee.</p>
+  <p><a class="btn primary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras">Deploy to Cloudflare</a>
+  <a class="btn" href="https://github.com/SPARKY-CR/khras">GitHub</a></p>
+  <p>برای دیدن فهرست کامل امکانات و تغییر زبان، جاوااسکریپت را روشن کنید. · Enable JavaScript for the full feature list and language switch.</p>
+</div></div></section></noscript>
+
 <section><div class="wrap">
   <h2 data-i18n="featH">امکانات</h2>
   <p class="sub" data-i18n="featSub">هر چیزی که یک تماس گروهی دوستانه لازم دارد، بدون شلوغی اضافه.</p>
@@ -106,8 +117,8 @@ svg.icn{width:24px;height:24px;color:var(--amber);stroke:var(--amber);fill:none;
     <div class="card"><span class="tag" data-i18n="tagEasy">راحت‌ترین</span><h3 data-i18n="host1h">دکمه‌ی یک‌کلیکی</h3><p data-i18n="host1p">وارد حساب رایگان کلادفلر خودت شو و تأیید کن؛ فقط چند مقدار از بخش Realtime داشبورد را می‌چسبانی.</p><a class="btn primary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras">Deploy to Cloudflare</a></div>
     <div class="card"><span class="tag" data-i18n="tagAuto">خودکار</span><h3 data-i18n="host2h">اسکریپت نصب</h3><p data-i18n="host2p">یک دستور؛ خودش اپ تماس و کلیدها را می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد.</p><code>git clone https://github.com/SPARKY-CR/khras
 cd khras &amp;&amp; ./setup.sh</code></div>
-    <div class="card"><span class="tag" data-i18n="tagManual">دستی</span><h3 data-i18n="host3h">راه‌اندازی دستی</h3><p data-i18n="host3p">کلیدها را فقط به‌صورت secret بگذار، هرگز داخل کد؛ بعد با wrangler دیپلوی کن.</p><code># secrets.env: SFU_APP_ID / SFU_APP_SECRET (never commit it)
-wrangler deploy --secrets-file secrets.env</code></div>
+    <div class="card"><span class="tag" data-i18n="tagManual">دستی</span><h3 data-i18n="host3h">راه‌اندازی دستی</h3><p data-i18n="host3p">کلیدها را فقط به‌صورت secret بگذار، هرگز داخل کد؛ بعد با wrangler دیپلوی کن.</p><code># mktemp + chmod 600, read -rs each secret (see README)
+npx wrangler deploy --secrets-file "$f"</code></div>
   </div>
 </div></section>
 
@@ -177,7 +188,8 @@ fa:{dir:"rtl",lang:"fa",btn:"English",title:"خراس (Khras) — تماس گر�
   "<b>عضو بدون رمزنگاری نشان دارد:</b> مرورگری که E2EE را پشتیبانی نکند فقط با انتخاب روشن خودش بدون رمزنگاری وارد می‌شود و نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود؛ ورود بی‌صدای بدون قفل وجود ندارد.",
   "<b>اولین واردشونده میزبان و صاحب تنظیمات است:</b> اگر تنظیمات (E2EE، رمز، عمومی/خصوصی) را می‌خواهی دست خودت باشد، اول خودت وارد شو. در اتاق عمومی، کد اتاق مثل دعوت‌نامه است: هرکس کد یا لینک را داشته باشد مستقیم وارد می‌شود.",
   "<b>کلیدها سمت سرور می‌مانند و ضبطی در کار نیست:</b> رمزهای مرکز تماس فقط در Worker هستند و به مرورگر نمی‌رسند؛ خراس تماس را ضبط یا ذخیره نمی‌کند و ردیاب و تبلیغ ندارد.",
-  "<b>مرز صادقانه‌ی E2EE تحت وب:</b> چون صفحه از سرور می‌آید، اعتماد به کد صفحه لازم است؛ کد متن‌باز است تا بررسی شود و هر شرکت‌کننده هم می‌تواند از صفحه‌ی خودش فیلم بگیرد."
+  "<b>مرز صادقانه‌ی E2EE تحت وب:</b> چون صفحه از سرور می‌آید، اعتماد به کد صفحه لازم است؛ کد متن‌باز است تا بررسی شود و هر شرکت‌کننده هم می‌تواند از صفحه‌ی خودش فیلم بگیرد.",
+   "<b>هزینه و سقف مصرف، صادقانه:</b> سهمیه‌ی رایگان SFU و TURN ماهی ۱۰۰۰ گیگابایت و مشترک کل حساب کلادفلر است؛ سقف مصرف داخلی خراس برآوردی است (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده، یعنی حدود ۷۶۵ گیگابایت معادل) و هنگام ورود بررسی می‌شود، پس تضمین قطعیِ صورتحساب صفر نیست: اگر برآورد دیر عمل کند، تماس در حال انجام از سقف رد شود یا مصرف دیگری روی حساب سهمیه را خورده باشد، امکان هزینه هست. هشدار صورتحساب کلادفلر را روشن کن."
  ]},
 en:{dir:"ltr",lang:"en",btn:"فارسی",title:"Khras — free group calls on Cloudflare",
  brand:"Khras",
@@ -218,7 +230,8 @@ en:{dir:"ltr",lang:"en",btn:"فارسی",title:"Khras — free group calls on Cl
   "<b>Unencrypted members carry a badge:</b> a browser without E2EE support joins unencrypted only by its own explicit choice, and the \u201cno end-to-end encryption\u201d badge is visible to everyone in the room; there is no silent unencrypted path.",
   "<b>The first person to enter is host and owns the settings:</b> if you want the settings (E2EE, password, public/private) in your own hands, enter first. In a public room the room code is an invite: anyone with the code or link joins directly.",
   "<b>Secrets stay server-side, and there is no recording:</b> call-center keys live only in the Worker and never reach the browser; Khras does not record or store calls and has no trackers or ads.",
-  "<b>The honest limit of web E2EE:</b> because the page comes from the server, trusting the page code is required; the code is open source so it can be checked, and any participant can record their own screen."
+  "<b>The honest limit of web E2EE:</b> because the page comes from the server, trusting the page code is required; the code is open source so it can be checked, and any participant can record their own screen.",
+   "<b>Cost and the usage cap, honestly:</b> the free SFU+TURN allowance is 1,000 GB/month shared across the whole Cloudflare account; Khras's internal cap is an estimate (~17,000 participant-minutes, about 765 GB equivalent) checked when people join, so it is not a hard zero-bill guarantee: if the estimate trips late, a call in progress runs past it, or other account usage has consumed the allowance, a bill is possible. Turn on Cloudflare billing alerts."
  ]}
 };
 function apply(code){
