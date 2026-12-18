@@ -454,6 +454,14 @@ check("client stores resume token per room in sessionStorage",
   usageMinutesVal = 0;
   check("client usage badge host-only render",
     src.includes('id="usageBadge"') && src.includes("isHost && usageInfo"));
+  check("host can hide usage badge, persisted locally",
+    src.includes('localStorage.getItem("khras-usage-hidden")')
+    && src.includes('localStorage.setItem("khras-usage-hidden"')
+    && src.includes("!usageHidden && document.body.classList")
+    && src.includes("hideBtn.onclick"));
+  check("usage badge restored from More menu, host-only",
+    src.includes('id="usageToggleBtn"') && src.includes("ub.hidden = !isHost")
+    && src.includes('$("usageToggleBtn").onclick'));
 }
 
 // صفحه‌ی سرو‌شده نباید بایت NUL داشته باشد (مرورگر آن را U+FFFD می‌کند و

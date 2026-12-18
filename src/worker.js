@@ -2161,9 +2161,15 @@ const PAGE = `<!doctype html>
   /* نشان مصرف ماه: همیشه بالای صفحه، فقط برای میزبان */
   #usageBadge { position:fixed; z-index:21; top:calc(98px + env(safe-area-inset-top));
                inset-inline-start:16px; max-width:min(80vw, 330px); border-radius:16px;
-               padding:7px 12px 9px; font-size:12px; font-weight:700; line-height:1.7;
+               padding:7px 12px 9px; padding-inline-end:40px; font-size:12px;
+               font-weight:700; line-height:1.7;
                background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.55);
-               color:var(--foam); pointer-events:none; backdrop-filter:blur(6px); }
+               color:var(--foam); backdrop-filter:blur(6px); }
+  #usageBadge .uHide { position:absolute; top:5px; inset-inline-end:5px; width:28px;
+               height:28px; border-radius:50%; padding:6px; background:transparent;
+               color:var(--mist); display:flex; align-items:center; justify-content:center; }
+  #usageBadge .uHide svg { width:100%; height:100%; }
+  #usageBadge .uHide:active { background:rgba(255,255,255,.14); color:var(--foam); }
   #usageBadge[hidden] { display:none; }
   #usageBadge .uTitle { color:var(--amber); font-weight:800; }
   #usageBadge .uDetail { color:var(--mist); font-weight:600; font-size:11.5px; }
@@ -2281,6 +2287,7 @@ const PAGE = `<!doctype html>
       <button id="shareBtn"><span data-i18n="share">لینک اتاق</span></button>
       <button id="screenBtn"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
       <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
+      <button id="usageToggleBtn" hidden><span data-i18n="usageBadgeLabel">نشان مصرف</span><span class="st" id="usageToggleState"></span></button>
       <button id="lockBtn" hidden><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
       <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
     </div>
@@ -2399,6 +2406,7 @@ var STRINGS = {
     usageCap: "سقف مصرف رایگان این ماه تموم شده؛ تماس تازه فعلاً ممکن نیست.",
     usageTitle: "مصرف این ماه: {percent}٪",
     usageDetail: "{minutes} از {capMinutes} دقیقه · حدود {gb} از {capGb} گیگ",
+    usageBadgeLabel: "نشان مصرف", usageHide: "پنهان کردن نشان مصرف",
     kicked: "میزبان تو رو از اتاق بیرون کرد.",
     openingCam: "در حال باز کردن دوربین…", openingMic: "در حال باز کردن میکروفون…",
     publishFailed: "تصویرت باز شد ولی فرستادنش به بقیه نشد؛ صفحه رو تازه کن.",
@@ -2502,6 +2510,7 @@ var STRINGS = {
     usageCap: "This month's free usage cap is reached; new calls are not possible right now.",
     usageTitle: "Usage this month: {percent}%",
     usageDetail: "{minutes} of {capMinutes} min · ~{gb} of {capGb} GB",
+    usageBadgeLabel: "Usage badge", usageHide: "Hide usage badge",
     kicked: "The host removed you from the room.",
     openingCam: "Opening camera…", openingMic: "Opening microphone…",
     publishFailed: "Your video opened but sending it to the others failed; refresh the page.",
@@ -2712,6 +2721,13 @@ var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
 var usageInfo = null;
+var usageHidden = false;
+try { usageHidden = localStorage.getItem("khras-usage-hidden") === "1"; } catch (e) {}
+function setUsageHidden(v) {
+  usageHidden = !!v;
+  try { localStorage.setItem("khras-usage-hidden", usageHidden ? "1" : "0"); } catch (e) {}
+  renderUsage(); syncMore();
+}
 function fmtNum(n) {
   try { return Number(n).toLocaleString(lang === "fa" ? "fa-IR" : "en-US",
     { maximumFractionDigits: 1 }); } catch (e) { return String(n); }
@@ -2719,7 +2735,7 @@ function fmtNum(n) {
 function renderUsage() {
   var badge = $("usageBadge");
   if (!badge) return;
-  var show = !!(isHost && usageInfo && document.body.classList.contains("incall"));
+  var show = !!(isHost && usageInfo && !usageHidden && document.body.classList.contains("incall"));
   badge.hidden = !show;
   if (!show) return;
   var u = usageInfo;
@@ -2733,7 +2749,13 @@ function renderUsage() {
   var fill = document.createElement("div"); fill.className = "uFill";
   fill.style.width = Math.min(100, Math.max(0, Number(u.percent) || 0)) + "%";
   bar.appendChild(fill);
+  var hideBtn = document.createElement("button");
+  hideBtn.type = "button"; hideBtn.className = "uHide";
+  hideBtn.setAttribute("aria-label", t("usageHide"));
+  hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  hideBtn.onclick = function () { setUsageHidden(true); };
   badge.appendChild(title); badge.appendChild(detail); badge.appendChild(bar);
+  badge.appendChild(hideBtn);
   badge.classList.toggle("warn", Number(u.percent) >= 85);
 }
 var presetSettings = { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
@@ -3261,6 +3283,12 @@ function syncMore() {
   sb.querySelector("span").textContent = screenStream ? t("screenStop") : t("screenShare");
   ab.classList.toggle("active", audioOnly);
   $("audioOnlyState").textContent = audioOnly ? t("on") : t("off");
+  var ub = $("usageToggleBtn");
+  if (ub) {
+    ub.hidden = !isHost;
+    ub.classList.toggle("active", !usageHidden);
+    $("usageToggleState").textContent = usageHidden ? t("off") : t("on");
+  }
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
   $("lockState").textContent = roomLocked ? t("on") : t("off");
@@ -4030,6 +4058,12 @@ $("moreBackdrop").onclick = function () { $("moreSheet").hidden = true; };
 $("closeMoreBtn").onclick = function () { $("moreSheet").hidden = true; };
 $("lockBtn").onclick = function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "lock", locked: !roomLocked }));
+};
+$("usageToggleBtn").onclick = function () {
+  if (!isHost) return;
+  var showAgain = usageHidden;
+  setUsageHidden(!usageHidden);
+  if (showAgain) $("moreSheet").hidden = true;
 };
 $("lobbySettingsBtn").onclick = function () {
   settingsMode = "lobby"; syncSettingsSheet(); $("settingsSheet").hidden = false;
