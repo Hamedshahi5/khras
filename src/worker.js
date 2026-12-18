@@ -91,17 +91,68 @@ function timingSafeEqualHex(a, b) {
   return diff === 0 && x.length > 0;
 }
 
+// نام نمایشی: نویسه‌های کنترلی و جهت‌دهنده‌های نامرئی (bidi) حذف می‌شوند تا
+// اسم نتواند رابط بقیه را جابه‌جا یا جعل کند.
+function cleanName(raw) {
+  const cleaned = String(raw || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .trim().slice(0, 24).trim();
+  return cleaned || "Guest";
+}
+function isPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+// Origin اگر آمده باشد باید همان میزبان باشد (جلوگیری از CSWSH/CSRF مرورگری)؛
+// نبودنش یعنی مشتری غیرمرورگری است و به‌تنهایی رد نمی‌شود.
+function originOk(request, url) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  try { return new URL(origin).host === url.host; } catch (e) { return false; }
+}
+// بدنه‌ی JSON با سقف اندازه؛ خروجی { ok, body } یا { ok:false, status }.
+async function readJsonBody(request, maxBytes) {
+  const declared = Number(request.headers.get("Content-Length") || 0);
+  if (declared > maxBytes) return { ok: false, status: 413 };
+  let text;
+  try { text = await request.text(); } catch (e) { return { ok: false, status: 400 }; }
+  if (new TextEncoder().encode(text).length > maxBytes) return { ok: false, status: 413 };
+  let body;
+  try { body = JSON.parse(text); } catch (e) { return { ok: false, status: 400 }; }
+  if (!isPlainObject(body)) return { ok: false, status: 400 };
+  return { ok: true, body };
+}
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return bytesToHex(new Uint8Array(digest));
+}
+function randomTokenHex() {
+  return bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
 export class CallRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    this._lock = Promise.resolve(); // صف سریال‌سازی ورود/تأیید/خروج/کنترل میزبان
+    this._unjoinedReserved = 0;    // جای رزروشده پیش از await هش IP
+    this._closedHandled = new Set();
+    this._leftBroadcast = new Set();
+  }
+
+  // عملیات حساس اتاق یکی‌یکی اجرا می‌شوند؛ await وسط کار، نفر دوم را
+  // وارد همان تصمیم (میزبان/ظرفیت/قفل) نمی‌کند.
+  withLock(fn) {
+    const run = this._lock.then(fn, fn);
+    this._lock = run.then(() => {}, () => {});
+    return run;
   }
 
   peers() {
     const list = [];
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment();
-      if (att && att.id && att.name !== null && !att.pending) list.push({ ws, att });
+      if (att && att.id && att.name !== null && !att.pending &&
+          !this._closedHandled.has(att.id)) list.push({ ws, att });
     }
     return list;
   }
@@ -110,7 +161,8 @@ export class CallRoom {
     const list = [];
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment();
-      if (att && att.id && att.name !== null && att.pending) list.push({ ws, att });
+      if (att && att.id && att.name !== null && att.pending &&
+          !this._closedHandled.has(att.id)) list.push({ ws, att });
     }
     list.sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
     return list;
@@ -131,11 +183,12 @@ export class CallRoom {
       queue: this.pendingList().map((p) => this.joinRequestOf(p.att)) });
   }
 
-  async sendWelcome(ws, att, settings) {
+  async sendWelcome(ws, att, settings, resumeToken) {
     const others = this.peers().filter((p) => p.att.id !== att.id);
     const history = (await this.ctx.storage.get("chat")) || [];
     this.send(ws, {
       type: "welcome", id: att.id, token: att.token, host: !!att.host, history,
+      resumeToken: resumeToken || null,
       joinedAt: att.joinedAt,
       hostId: att.host ? att.id : (await this.ctx.storage.get("hostId")) || null,
       locked: settings.locked, settings,
@@ -248,6 +301,40 @@ export class CallRoom {
     }
   }
 
+  // رزرو تلاش پیش از PBKDF2: اول شمرده می‌شود، بعد سقف سنجیده می‌شود؛
+  // پس حدس‌های هم‌زمان نمی‌توانند از سقف رد شوند. تلاش مسدود شمرده نمی‌شود
+  // تا پنجره واقعاً تمام شود و قفل برای همیشه تمدید نشود.
+  async pwReserve(src) {
+    const { windowMs, perSource, perRoom } = this.pwLimits();
+    const now = Date.now();
+    const rec = await this.pwAttemptsLoad(now, windowMs);
+    const mine = (src && rec.bySource[src]) || [];
+    if (mine.length >= perSource || rec.room.length >= perRoom) {
+      const oldest = Math.min(
+        mine.length >= perSource ? mine[0] : Infinity,
+        rec.room.length >= perRoom ? rec.room[0] : Infinity);
+      return { blocked: true, retryAfterMs: Math.max(0, oldest + windowMs - now), ts: 0 };
+    }
+    rec.room.push(now);
+    if (src) {
+      rec.bySource[src] = mine.concat(now).slice(-50);
+      const keys = Object.keys(rec.bySource);
+      for (const k of keys.slice(0, Math.max(0, keys.length - 64))) delete rec.bySource[k];
+    }
+    await this.ctx.storage.put("pwAttempts", rec);
+    return { blocked: false, retryAfterMs: 0, ts: now };
+  }
+
+  // ورود موفق: رزرو همان تلاش پس داده و سابقه‌ی همان منبع پاک می‌شود.
+  async pwRefund(src, ts) {
+    const { windowMs } = this.pwLimits();
+    const rec = await this.pwAttemptsLoad(Date.now(), windowMs);
+    const idx = rec.room.indexOf(ts);
+    if (idx >= 0) rec.room.splice(idx, 1);
+    if (src) delete rec.bySource[src];
+    await this.ctx.storage.put("pwAttempts", rec);
+  }
+
   async pbkdf2Hash(password, saltHex, iterations) {
     const key = await crypto.subtle.importKey(
       "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -264,24 +351,29 @@ export class CallRoom {
     return bytesToHex(new Uint8Array(digest));
   }
 
+  // خروجی { ok, hasPassword, error }؛ رمز ۱ تا ۳ حرفی رد می‌شود و چیزی عوض نمی‌شود.
   async setRoomPassword(password) {
+    const pw = typeof password === "string" ? password : "";
+    if (pw && pw.length < 4) return { ok: false, hasPassword: null, error: "password-too-short" };
     // رمز تازه/حذف رمز: سابقه‌ی تلاش‌ها پاک می‌شود تا قفل قبلی نماند.
     await this.ctx.storage.delete("pwAttempts");
-    if (!password) {
+    if (!pw) {
       await this.ctx.storage.delete("pwHash");
-      return false;
+      return { ok: true, hasPassword: false, error: null };
     }
     const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const hash = await this.pbkdf2Hash(String(password).slice(0, 64), salt, PW_PBKDF2_ITER);
+    const hash = await this.pbkdf2Hash(pw.slice(0, 64), salt, PW_PBKDF2_ITER);
     // فقط هش PBKDF2 نمک‌دار نگه داشته می‌شود؛ رمز خام نه ذخیره می‌شود نه لاگ.
     await this.ctx.storage.put("pwHash",
       { v: 2, algo: "PBKDF2-SHA256", iter: PW_PBKDF2_ITER, salt, hash });
-    return true;
+    return { ok: true, hasPassword: true, error: null };
   }
 
-  async checkRoomPassword(password) {
-    const rec = await this.ctx.storage.get("pwHash");
-    if (!rec) return true;
+  async checkRoomPassword(password, recOverride, expectPassword) {
+    const rec = recOverride !== undefined ? recOverride
+      : await this.ctx.storage.get("pwHash");
+    // تنظیمات می‌گوید رمز هست ولی هش نیست: بسته رد می‌شود، نه باز.
+    if (!rec) return !expectPassword;
     if (!password) return false;
     const pw = String(password).slice(0, 64);
     if (rec.v === 2 && rec.algo === "PBKDF2-SHA256") {
@@ -314,6 +406,102 @@ export class CallRoom {
     await this.ctx.storage.put("settings", clean);
     await this.ctx.storage.put("locked", clean.locked);
     return clean;
+  }
+
+  // اتاق خالی: همه‌ی وضعیت اتاق با هم پاک می‌شود تا تکه‌ای از اتاق قبلی
+  // (قفل/رمز/تأییدها/ممنوع‌ها) به اتاق بعدی نرسد.
+  async resetRoomState() {
+    for (const key of ["settings", "hostId", "locked", "chat", "pwHash",
+                       "pwAttempts", "approvedPubs", "resumeHashes", "banned"]) {
+      await this.ctx.storage.delete(key);
+    }
+  }
+
+  // نزدیک‌ترین مهلت: ورود ناتمام، انتظار تأیید، یا انقضای اتاق خالی.
+  async earliestDeadline() {
+    const candidates = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (att && att.deadline && (att.name === null || att.pending) &&
+          !this._closedHandled.has(att.id)) candidates.push(att.deadline);
+    }
+    if (this.peers().length === 0) {
+      const emptySince = await this.ctx.storage.get("emptySince");
+      if (emptySince) candidates.push(emptySince + EMPTY_ROOM_TTL_MS);
+    }
+    return candidates.length ? Math.min(...candidates) : null;
+  }
+
+  async scheduleAlarm() {
+    const next = await this.earliestDeadline();
+    if (next !== null) {
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 250, next + 500));
+    }
+  }
+
+  // میزبان همیشه دقیقاً یکی از حاضران است؛ اگر هیچ‌کس میزبان نیست قدیمی‌ترین
+  // حاضر میزبان می‌شود و اگر چند نفر علامت میزبانی دارند فقط یکی می‌ماند.
+  async ensureHost() {
+    const list = this.peers();
+    if (!list.length) return null;
+    const storedId = await this.ctx.storage.get("hostId");
+    const flagged = list.filter((x) => x.att.host)
+      .sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
+    let host = list.find((x) => x.att.id === storedId && x.att.host) || flagged[0] || null;
+    if (!host) {
+      host = list.slice().sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0))[0];
+    }
+    let changed = storedId !== host.att.id || !host.att.host;
+    for (const x of list) {
+      const shouldHost = x.att.id === host.att.id;
+      if (!!x.att.host !== shouldHost) {
+        x.ws.serializeAttachment(Object.assign({}, x.att, { host: shouldHost }));
+        if (shouldHost) host = { ws: x.ws, att: Object.assign({}, x.att, { host: true }) };
+        changed = true;
+      }
+    }
+    if (changed) {
+      await this.ctx.storage.put("hostId", host.att.id);
+      this.broadcast({ type: "host-changed", hostId: host.att.id, name: host.att.name });
+      await this.notifyHostQueue();
+    }
+    return host;
+  }
+
+  async bannedSets() {
+    const raw = await this.ctx.storage.get("banned");
+    return {
+      pubs: new Set(raw && Array.isArray(raw.pubs) ? raw.pubs : []),
+      srcs: new Set(raw && Array.isArray(raw.srcs) ? raw.srcs : []),
+    };
+  }
+
+  // توکن بازگشت: راز فقط به همان سوکت داده می‌شود؛ سرور هشش را بسته به
+  // کلید عمومی نگه می‌دارد. ادعای کلید تأییدشده بدون این توکن = صف تأیید.
+  async issueResumeToken(pub) {
+    if (!pub) return null;
+    const pubKey = pub.x + "." + pub.y;
+    const pubs = (await this.ctx.storage.get("approvedPubs")) || [];
+    if (!pubs.includes(pubKey)) {
+      pubs.push(pubKey);
+      await this.ctx.storage.put("approvedPubs", pubs.slice(-32));
+    }
+    const token = randomTokenHex();
+    const hashes = (await this.ctx.storage.get("resumeHashes")) || {};
+    hashes[pubKey] = await sha256Hex(token);
+    const keys = Object.keys(hashes);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 32))) delete hashes[k];
+    await this.ctx.storage.put("resumeHashes", hashes);
+    return token;
+  }
+
+  // منتظرها بدون میزبان خودکار میزبان نمی‌شوند؛ با پیام روشن بسته می‌شوند.
+  closePendingHostLeft() {
+    for (const pend of this.pendingList()) {
+      this._closedHandled.add(pend.att.id);
+      this.send(pend.ws, { type: "host-left" });
+      try { pend.ws.close(1013, "host left"); } catch (e) {}
+    }
   }
 
   usageStub() {
@@ -353,8 +541,9 @@ export class CallRoom {
       return json({ minutes });
     }
     if (url.pathname === "/usage-add" && request.method === "POST") {
-      let body;
-      try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+      const parsed = await readJsonBody(request, 4096);
+      if (!parsed.ok) return json({ ok: false }, parsed.status);
+      const body = parsed.body;
       const add = Math.min(Math.max(Number(body.minutes) || 0, 0), 600);
       const key = this.monthKey();
       const minutes = ((await this.ctx.storage.get(key)) || 0) + add;
@@ -362,8 +551,9 @@ export class CallRoom {
       return json({ ok: true, minutes });
     }
     if (url.pathname === "/rate" && request.method === "POST") {
-      let body;
-      try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+      const parsed = await readJsonBody(request, 4096);
+      if (!parsed.ok) return json({ ok: false }, parsed.status);
+      const body = parsed.body;
       const key = "rate:" + String(body.key || "").slice(0, 80);
       const limit = Math.min(Math.max(Number(body.limit) || 60, 1), 10000);
       const windowMs = Math.min(Math.max(Number(body.windowMs) || 60000, 1000), 3600000);
@@ -377,8 +567,9 @@ export class CallRoom {
 
     // --- احراز هویت و مجوز API (فقط Worker صدا می‌زند) ---
     if (url.pathname === "/api-auth" && request.method === "POST") {
-      let body;
-      try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+      const parsed = await readJsonBody(request, 131072);
+      if (!parsed.ok) return json({ ok: false }, parsed.status);
+      const body = parsed.body;
       const entry = this.peers().find(
         (p) => p.att.id === body.id && p.att.token && p.att.token === body.token &&
                p.att.tokenExp && p.att.tokenExp > Date.now()
@@ -454,6 +645,20 @@ export class CallRoom {
         save({ subCount: (att.subCount || 0) + req.length });
         return json({ ok: true });
       }
+      // پس‌دادن شمارنده وقتی بالادست (SFU) شکست خورد؛ فقط Worker این را صدا می‌زند.
+      if (body.action === "ice-refund") {
+        save({ iceCount: Math.max(0, (att.iceCount || 0) - 1) });
+        return json({ ok: true });
+      }
+      if (body.action === "session-refund") {
+        save({ sessionCount: Math.max(0, (att.sessionCount || 0) - 1) });
+        return json({ ok: true });
+      }
+      if (body.action === "subscribe-refund") {
+        const n = Math.min(Math.max(Math.floor(Number(body.count)) || 0, 0), 16);
+        save({ subCount: Math.max(0, (att.subCount || 0) - n) });
+        return json({ ok: true });
+      }
       if (body.action === "renegotiate") {
         if (!att.sessionId || body.sessionId !== att.sessionId) {
           return json({ ok: false, error: "not-your-session" }, 403);
@@ -466,58 +671,69 @@ export class CallRoom {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("expected websocket", { status: 426, headers: withSec() });
     }
-    // سقف سوکت‌های هنوز واردنشده
+    // سقف سوکت‌های هنوز واردنشده: جا پیش از await هش IP رزرو می‌شود تا
+    // اتصال‌های هم‌زمان از سقف رد نشوند.
     let unjoined = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment();
-      if (a && a.name === null) unjoined += 1;
+      if (a && a.name === null && !this._closedHandled.has(a.id)) unjoined += 1;
     }
-    if (unjoined >= MAX_UNJOINED) {
+    if (unjoined + this._unjoinedReserved >= MAX_UNJOINED) {
       return new Response("too many pending", { status: 429, headers: withSec() });
     }
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    const id = crypto.randomUUID(); // شناسه‌ی کامل، بدون بریدن
-    server.serializeAttachment({
-      // src فقط هش IP است (برای سقف تلاش رمز)؛ IP خام نگه داشته/لاگ نمی‌شود.
-      id, src: await ipHash(request),
-      name: null, token: null, tokenExp: 0, sessionId: null, tracks: [],
-      host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0,
-      iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
-      deadline: Date.now() + JOIN_TIMEOUT_MS,
-    });
-    this.ctx.acceptWebSocket(server);
-    await this.ctx.storage.setAlarm(Date.now() + JOIN_TIMEOUT_MS + 500);
-    return new Response(null, { status: 101, webSocket: client });
+    this._unjoinedReserved += 1;
+    try {
+      const src = await ipHash(request);
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      const id = crypto.randomUUID(); // شناسه‌ی کامل، بدون بریدن
+      server.serializeAttachment({
+        // src فقط هش IP است (برای سقف تلاش رمز)؛ IP خام نگه داشته/لاگ نمی‌شود.
+        id, src,
+        name: null, token: null, tokenExp: 0, sessionId: null, tracks: [],
+        host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0,
+        iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
+        handTimes: [], stateTimes: [], pingTimes: [], hostTimes: [],
+        deadline: Date.now() + JOIN_TIMEOUT_MS,
+      });
+      this.ctx.acceptWebSocket(server);
+      await this.scheduleAlarm();
+      return new Response(null, { status: 101, webSocket: client });
+    } finally {
+      this._unjoinedReserved -= 1;
+    }
   }
 
   async alarm() {
+    return this.withLock(() => this.handleAlarm());
+  }
+
+  async handleAlarm() {
     const now = Date.now();
     // سوکت‌هایی که در مهلت وارد نشدند بسته می‌شوند.
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment();
-      if (att && att.name === null && att.deadline && att.deadline <= now) {
+      if (att && att.name === null && att.deadline && att.deadline <= now &&
+          !this._closedHandled.has(att.id)) {
+        this._closedHandled.add(att.id);
         try { ws.close(1013, "join timeout"); } catch (e) {}
       }
     }
-    for (const p of this.pendingList()) {
-      if (p.att.deadline && p.att.deadline <= now) {
-        this.send(p.ws, { type: "approval-timeout" });
-        try { p.ws.close(1013, "approval timeout"); } catch (e) {}
+    for (const pend of this.pendingList()) {
+      if (pend.att.deadline && pend.att.deadline <= now) {
+        this._closedHandled.add(pend.att.id);
+        this.send(pend.ws, { type: "approval-timeout" });
+        try { pend.ws.close(1013, "approval timeout"); } catch (e) {}
       }
     }
-    if (this.pendingList().length) {
-      const next = Math.min(...this.pendingList().map((p) => p.att.deadline || now + 120000));
-      await this.ctx.storage.setAlarm(next + 500);
-    }
-    if (this.peers().length === 0) {
+    if (this.peers().length === 0 && this.pendingList().length === 0) {
       const emptySince = await this.ctx.storage.get("emptySince");
       if (emptySince && now - emptySince >= EMPTY_ROOM_TTL_MS) {
-        await this.ctx.storage.deleteAll(); // اتاق خالی منقضی شد: قفل و میزبان پاک
-        return;
+        await this.resetRoomState(); // اتاق خالی منقضی شد: همه‌ی وضعیت پاک
+        await this.ctx.storage.delete("emptySince");
       }
-      if (emptySince) await this.ctx.storage.setAlarm(emptySince + EMPTY_ROOM_TTL_MS);
     }
+    await this.scheduleAlarm(); // نزدیک‌ترین مهلت بعدی
   }
 
   rateOk(att, field, limit, windowMs) {
@@ -532,31 +748,57 @@ export class CallRoom {
     if (typeof raw !== "string" || raw.length > 16384) { ws.close(1009, "too big"); return; }
     let msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!isPlainObject(msg) || typeof msg.type !== "string") return;
+    // ورود و کنترل‌های میزبان سریال اجرا می‌شوند تا تصمیم‌ها روی هم نیفتند.
+    const lockedTypes = ["join", "approve", "reject", "kick", "transfer-host",
+                         "settings", "lock", "set-password"];
+    if (lockedTypes.includes(msg.type)) {
+      return this.withLock(() => this.handleMessage(ws, msg));
+    }
+    return this.handleMessage(ws, msg);
+  }
+
+  async handleMessage(ws, msg) {
     const att = ws.deserializeAttachment();
     if (!att) return;
 
     if (msg.type === "join" && att.name === null) {
       if (att.deadline && Date.now() > att.deadline) { ws.close(1013, "join timeout"); return; }
+      // منتظرِ بدون میزبان میزبان نمی‌شود؛ پیش از سازنده‌ی تازه بسته می‌شود.
+      if (this.peers().length === 0 && this.pendingList().length) {
+        this.closePendingHostLeft();
+      }
+      const name = cleanName(msg.name);
+      const pub = (msg.e2eePub && typeof msg.e2eePub === "object" &&
+        typeof msg.e2eePub.x === "string" && typeof msg.e2eePub.y === "string" &&
+        msg.e2eePub.x.length <= 64 && msg.e2eePub.y.length <= 64)
+        ? { kty: "EC", crv: "P-256", x: msg.e2eePub.x, y: msg.e2eePub.y } : null;
+      const pubKey = pub ? pub.x + "." + pub.y : null;
+      const banned = await this.bannedSets();
+      if ((pubKey && banned.pubs.has(pubKey)) || (att.src && banned.srcs.has(att.src))) {
+        this.send(ws, { type: "banned" });
+        ws.close(4001, "banned");
+        return;
+      }
       const others = this.peers();
       const isCreator = others.length === 0;
-      // اتاق خالیِ منقضی: وضعیت قبلی (قفل/میزبان/تنظیمات) دور ریخته می‌شود.
+      // اتاق خالیِ منقضی: همه‌ی وضعیت قبلی دور ریخته می‌شود.
       const emptySince = await this.ctx.storage.get("emptySince");
       if (isCreator && emptySince && Date.now() - emptySince >= EMPTY_ROOM_TTL_MS) {
-        await this.ctx.storage.delete("locked");
-        await this.ctx.storage.delete("hostId");
-        await this.ctx.storage.delete("settings");
+        await this.resetRoomState();
+        await this.ctx.storage.delete("emptySince");
       }
       // سازنده می‌تواند تنظیمات را پیش از آمدن بقیه از لابی اعمال کند؛
       // تنظیمات ارسالیِ کسی که به اتاق پرشده می‌پیوندد نادیده گرفته می‌شود.
-      const settings = isCreator
+      let settings = isCreator
         ? sanitizeSettings(msg.settings)
         : await this.getSettings();
-      if (others.length >= settings.maxPeers) {
+      if (!isCreator && others.length >= settings.maxPeers) {
         this.send(ws, { type: "full", max: settings.maxPeers });
         ws.close(1013, "room full");
         return;
       }
-      if (settings.locked && others.length > 0) {
+      if (!isCreator && settings.locked) {
         this.send(ws, { type: "locked" });
         ws.close(1013, "room locked");
         return;
@@ -568,82 +810,148 @@ export class CallRoom {
       }
       // رمز اتاق: سازنده تعیینش می‌کند؛ تازه‌وارد پیش از تأیید/ورود سنجیده می‌شود.
       if (isCreator) {
-        const has = await this.setRoomPassword(
-          typeof msg.roomPassword === "string" ? msg.roomPassword : "");
-        settings.hasPassword = has;
-      } else if (settings.hasPassword || (await this.ctx.storage.get("pwHash"))) {
-        const given = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
-        // سقف تلاش: پیش از بررسی رمز؛ بعد از سقف حتی رمز درست هم بررسی نمی‌شود
-        // تا پنجره بگذرد. منبع فقط هش IP است (att.src)، نه IP خام.
-        const gate = await this.pwGate(att.src);
-        if (gate.blocked) {
-          this.send(ws, { type: "password-rate", needed: true,
-            retryAfterMs: gate.retryAfterMs });
+        const pw = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
+        if (pw && pw.length < 4) {
+          this.send(ws, { type: "password-too-short" });
           ws.close(4004, "password");
           return;
         }
-        const okPw = await this.checkRoomPassword(given);
-        if (!okPw) {
-          // رمز خالی یعنی «هنوز وارد نکرده» (کشف رمزدار بودن اتاق)، حدس نیست و شمرده نمی‌شود.
-          if (given) await this.pwRecordFailure(att.src);
+        const res = await this.setRoomPassword(pw);
+        settings.hasPassword = res.hasPassword;
+      } else {
+        const pwHash = await this.ctx.storage.get("pwHash");
+        if (settings.hasPassword && !pwHash) {
+          // هش گم شده: بسته رد می‌شود، هرگز باز نمی‌شود.
           this.send(ws, { type: "password-wrong", needed: true });
           ws.close(4004, "password");
           return;
         }
-        await this.pwClearSource(att.src);
-      }
-      const name = String(msg.name || "Guest").slice(0, 24).trim() || "Guest";
-      const isHost = isCreator;
-      const now = Date.now();
-      // اتاق رمزنگاری‌شده: تازه‌وارد منتظر تأیید میزبان می‌ماند؛ کلید دوره فقط
-      // بعد از تأیید و فقط برای کلید عمومی خودش فرستاده می‌شود. بازگشت خودکار
-      // در همان نشست (همان کلید عمومی تأییدشده) دوباره تأیید نمی‌خواهد.
-      if (settings.e2ee && !settings.publicRoom && !isCreator) {
-        const pubKey = (msg.e2eePub && typeof msg.e2eePub === "object" &&
-          typeof msg.e2eePub.x === "string" && typeof msg.e2eePub.y === "string")
-          ? msg.e2eePub.x + "." + msg.e2eePub.y : null;
-        const approvedPubs = (await this.ctx.storage.get("approvedPubs")) || [];
-        if (!pubKey || !approvedPubs.includes(pubKey)) {
-          if (this.pendingList().length >= 8) {
-            this.send(ws, { type: "full", max: settings.maxPeers });
-            ws.close(1013, "queue full");
+        if (pwHash) {
+          const given = typeof msg.roomPassword === "string" ? msg.roomPassword : "";
+          // رمز خالی یعنی «هنوز وارد نکرده» (کشف رمزدار بودن اتاق)، حدس نیست.
+          if (!given) {
+            this.send(ws, { type: "password-wrong", needed: true });
+            ws.close(4004, "password");
             return;
           }
-          const pub = pubKey ? { kty: "EC", crv: "P-256",
-            x: String(msg.e2eePub.x).slice(0, 64), y: String(msg.e2eePub.y).slice(0, 64) } : null;
-          ws.serializeAttachment(Object.assign({}, att, {
-            name, pending: true, joinedAt: now, deadline: now + 120000,
-            e2eePub: pub, e2eeSig: null,
-            e2eePlain: !!msg.e2eePlain, e2eeCapable: !!msg.e2eeCapable,
-          }));
-          const hostEntry = this.peers().find((p) => p.att.host);
-          this.send(ws, { type: "pending", e2ee: true,
-            hostName: hostEntry ? hostEntry.att.name : "" });
-          await this.notifyHostQueue();
-          await this.ctx.storage.setAlarm(now + 120500);
+          // تلاش پیش از PBKDF2 رزرو/شمرده می‌شود؛ بعد از سقف رمز بررسی نمی‌شود.
+          const reserve = await this.pwReserve(att.src);
+          if (reserve.blocked) {
+            this.send(ws, { type: "password-rate", needed: true,
+              retryAfterMs: reserve.retryAfterMs });
+            ws.close(4004, "password");
+            return;
+          }
+          const okPw = await this.checkRoomPassword(given, pwHash, true);
+          if (!okPw) {
+            // رزرو همان سابقه‌ی تلاش اشتباه می‌ماند.
+            this.send(ws, { type: "password-wrong", needed: true });
+            ws.close(4004, "password");
+            return;
+          }
+          await this.pwRefund(att.src, reserve.ts);
+        }
+      }
+      // داده‌های لازم برای تصمیم نهایی، پیش از بخش هم‌زمان خوانده می‌شوند.
+      const approvedPubs = (await this.ctx.storage.get("approvedPubs")) || [];
+      const resumeHashes = (await this.ctx.storage.get("resumeHashes")) || {};
+      const presentedHash = (typeof msg.resumeToken === "string" && msg.resumeToken)
+        ? await sha256Hex(msg.resumeToken.slice(0, 128)) : null;
+      const storedSettings = await this.getSettings();
+      const freshPwHash = await this.ctx.storage.get("pwHash");
+      const now = Date.now();
+      // ===== بازبینی نهایی + ثبت: از اینجا تا serialize هیچ await نیست =====
+      const finalPeers = this.peers();
+      const finalPending = this.pendingList();
+      const finalCreator = finalPeers.length === 0;
+      if (att.deadline && now > att.deadline) { ws.close(1013, "join timeout"); return; }
+      if (!finalCreator && isCreator) {
+        // در فاصله‌ی awaitها کسی حاضر شده: دیگر سازنده نیستیم و رمز مهمان
+        // سنجیده نشده، پس با تنظیمات ذخیره‌شده دوباره سنجیده می‌شویم.
+        settings = storedSettings;
+        if (finalPeers.length >= settings.maxPeers) {
+          this.send(ws, { type: "full", max: settings.maxPeers });
+          ws.close(1013, "room full");
+          return;
+        }
+        if (settings.locked) {
+          this.send(ws, { type: "locked" });
+          ws.close(1013, "room locked");
+          return;
+        }
+        if (settings.hasPassword || freshPwHash) {
+          this.send(ws, { type: "password-wrong", needed: true });
+          ws.close(4004, "password");
+          return;
+        }
+      } else if (finalCreator && !isCreator) {
+        settings = storedSettings; // میزبان تازه با تنظیمات موجود اتاق
+      } else if (!finalCreator) {
+        settings = storedSettings;
+        if (finalPeers.length >= settings.maxPeers) {
+          this.send(ws, { type: "full", max: settings.maxPeers });
+          ws.close(1013, "room full");
+          return;
+        }
+        if (settings.locked) {
+          this.send(ws, { type: "locked" });
+          ws.close(1013, "room locked");
           return;
         }
       }
-      const pub = (msg.e2eePub && typeof msg.e2eePub === "object" &&
-        typeof msg.e2eePub.x === "string" && typeof msg.e2eePub.y === "string" &&
-        msg.e2eePub.x.length <= 64 && msg.e2eePub.y.length <= 64)
-        ? { kty: "EC", crv: "P-256", x: msg.e2eePub.x, y: msg.e2eePub.y } : null;
+      if ((pubKey && banned.pubs.has(pubKey)) || (att.src && banned.srcs.has(att.src))) {
+        this.send(ws, { type: "banned" });
+        ws.close(4001, "banned");
+        return;
+      }
+      // اتاق رمزنگاری‌شده‌ی خصوصی: تازه‌وارد منتظر تأیید میزبان می‌ماند.
+      // بازگشت با کلید تأییدشده فقط با توکن بازگشت معتبر مستقیم است؛
+      // ادعای کلید بدون توکن دوباره به صف تأیید می‌رود.
+      const needsApproval = settings.e2ee && !settings.publicRoom && !finalCreator;
+      const resumeOk = !!(pubKey && approvedPubs.includes(pubKey) && presentedHash &&
+        resumeHashes[pubKey] && timingSafeEqualHex(presentedHash, resumeHashes[pubKey]));
+      if (needsApproval && !resumeOk) {
+        if (finalPending.length >= 8) {
+          this.send(ws, { type: "full", max: settings.maxPeers });
+          ws.close(1013, "queue full");
+          return;
+        }
+        ws.serializeAttachment(Object.assign({}, att, {
+          name, pending: true, joinedAt: now, deadline: now + 120000,
+          e2eePub: pub, e2eeSig: null,
+          e2eePlain: !!msg.e2eePlain, e2eeCapable: !!msg.e2eeCapable,
+        }));
+        const hostEntry = this.peers().find((p) => p.att.host);
+        this.send(ws, { type: "pending", e2ee: true,
+          hostName: hostEntry ? hostEntry.att.name : "" });
+        await this.notifyHostQueue();
+        await this.scheduleAlarm();
+        return;
+      }
       const mine = Object.assign({}, att, {
         name, token: crypto.randomUUID(), tokenExp: now + TOKEN_TTL_MS,
-        host: isHost, joinedAt: now, lastAccrue: now, deadline: 0,
+        host: finalCreator, joinedAt: now, lastAccrue: now, deadline: 0,
         e2eePub: pub,
         e2eeSig: null,
         e2eePlain: !!msg.e2eePlain,
         e2eeCapable: !!msg.e2eeCapable,
       });
       ws.serializeAttachment(mine);
+      // ===== ثبت انجام شد؛ awaitهای بعدی وضعیت حاضرها را عوض نمی‌کنند =====
       await this.ctx.storage.delete("emptySince");
-      if (isHost) {
+      if (finalCreator) {
         await this.ctx.storage.put("hostId", att.id);
         await this.saveSettings(settings);
       }
-      await this.sendWelcome(ws, mine, settings);
-      if (isHost) await this.notifyHostQueue();
+      let resumeToken = null;
+      // ورود مستقیم اتاق عمومی تأیید میزبان نیست و توکن بازگشت نمی‌گیرد؛
+      // فقط سازنده و بازگشتِ قبلاً تأییدشده توکن تازه می‌گیرند.
+      if (settings.e2ee && pub && (finalCreator || resumeOk)) {
+        resumeToken = await this.issueResumeToken(pub);
+      }
+      await this.sendWelcome(ws, mine, settings, resumeToken);
+      await this.ensureHost();
+      if (finalCreator) await this.notifyHostQueue();
       return;
     }
 
@@ -660,15 +968,21 @@ export class CallRoom {
     // از مسیر سرور (بعد از انتشار موفق روی SFU) انجام می‌شود.
 
     if (msg.type === "ping") {
+      const pingTimes = this.rateOk(att, "pingTimes", 20, 60000);
+      if (!pingTimes) return;
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { pingTimes }));
+      await this.withLock(() => this.ensureHost());
       const settings = await this.getSettings();
       this.send(ws, { type: "sync", settings, locked: settings.locked,
         hostId: (await this.ctx.storage.get("hostId")) || null,
         peers: this.peers().filter((p) => p.att.id !== att.id)
           .map((p) => this.publicPeer(p.att)) });
       const now = Date.now();
-      if (now - (att.lastAccrue || now) >= 25000) {
-        const minutes = (now - att.lastAccrue) / 60000;
-        ws.serializeAttachment(Object.assign({}, att, { lastAccrue: now }));
+      const fresh = ws.deserializeAttachment() || att;
+      if (now - (fresh.lastAccrue || now) >= 25000) {
+        const minutes = (now - fresh.lastAccrue) / 60000;
+        ws.serializeAttachment(Object.assign({}, fresh, { lastAccrue: now }));
         await this.accrue(minutes);
       }
       return;
@@ -698,7 +1012,8 @@ export class CallRoom {
       }
       const times = this.rateOk(att, "chatTimes", 20, 60000);
       if (!times) { this.send(ws, { type: "chat-rate" }); return; }
-      ws.serializeAttachment(Object.assign({}, att, { chatTimes: times }));
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { chatTimes: times }));
       const entry = enc
         ? { from: att.id, name: att.name, enc, ts: Date.now() }
         : { from: att.id, name: att.name, text, plain: !!att.e2eePlain, ts: Date.now() };
@@ -712,35 +1027,46 @@ export class CallRoom {
       if (!REACTIONS.includes(msg.emoji)) return;
       const times = this.rateOk(att, "reactTimes", 30, 60000);
       if (!times) return;
-      ws.serializeAttachment(Object.assign({}, att, { reactTimes: times }));
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { reactTimes: times }));
       this.broadcast({ type: "reaction", from: att.id, name: att.name, emoji: msg.emoji });
       return;
     }
 
     if (msg.type === "hand") {
+      const handTimes = this.rateOk(att, "handTimes", 30, 60000);
+      if (!handTimes) return;
       const up = !!msg.up;
-      ws.serializeAttachment(Object.assign({}, att, { handUp: up }));
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { handUp: up, handTimes }));
       this.broadcast({ type: "hand", from: att.id, name: att.name, up });
       return;
     }
 
     if (msg.type === "state") {
-      const s = msg.state || {};
+      const stateTimes = this.rateOk(att, "stateTimes", 120, 60000);
+      if (!stateTimes) return;
+      const s = isPlainObject(msg.state) ? msg.state : {};
       const state = {
         micOn: !!s.micOn, camOn: !!s.camOn,
         audioOnly: !!s.audioOnly, sharing: !!s.sharing,
       };
-      ws.serializeAttachment(Object.assign({}, att, { state }));
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { state, stateTimes }));
       this.broadcast({ type: "peer-state", id: att.id, state }, att.id);
       return;
     }
 
     if (msg.type === "set-password") {
       if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const has = await this.setRoomPassword(
+      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
+      if (!hostTimes) return;
+      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
+      const res = await this.setRoomPassword(
         typeof msg.password === "string" ? msg.password : "");
+      if (!res.ok) { this.send(ws, { type: "password-too-short" }); return; }
       const settings = await this.saveSettings(
-        sanitizeSettings({ hasPassword: has }, await this.getSettings()));
+        sanitizeSettings({ hasPassword: res.hasPassword }, await this.getSettings()));
       this.broadcast({ type: "room-settings", settings });
       return;
     }
@@ -748,29 +1074,58 @@ export class CallRoom {
     // تأیید/رد میزبان برای صف انتظار اتاق رمزنگاری‌شده
     if (msg.type === "approve" || msg.type === "reject") {
       if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
+      if (!hostTimes) return;
+      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
       const target = this.pendingList().find((p) => p.att.id === msg.id);
       if (!target) { await this.notifyHostQueue(); return; }
       if (msg.type === "reject") {
+        this._closedHandled.add(target.att.id);
         this.send(target.ws, { type: "rejected" });
         try { target.ws.close(4003, "rejected"); } catch (e) {}
         await this.notifyHostQueue();
         return;
       }
+      // بازبینی هنگام تأیید: مهلت، ظرفیت، قفل، سقف مصرف و ممنوعیت.
+      const settings = await this.getSettings();
+      const usageOk = (await this.usageMinutes()) < USAGE_CAP_MINUTES;
+      const banned = await this.bannedSets();
+      const targetPubKey = target.att.e2eePub
+        ? target.att.e2eePub.x + "." + target.att.e2eePub.y : null;
       const now = Date.now();
+      if (target.att.deadline && target.att.deadline <= now) {
+        this._closedHandled.add(target.att.id);
+        this.send(target.ws, { type: "approval-timeout" });
+        try { target.ws.close(1013, "approval timeout"); } catch (e) {}
+        await this.notifyHostQueue();
+        return;
+      }
+      if ((targetPubKey && banned.pubs.has(targetPubKey)) ||
+          (target.att.src && banned.srcs.has(target.att.src))) {
+        this._closedHandled.add(target.att.id);
+        this.send(target.ws, { type: "banned" });
+        try { target.ws.close(4001, "banned"); } catch (e) {}
+        await this.notifyHostQueue();
+        return;
+      }
+      const blockedReason = this.peers().length >= settings.maxPeers ? "full"
+        : settings.locked ? "locked"
+        : !usageOk ? "usage-cap" : null;
+      if (blockedReason) {
+        // منتظر در صف می‌ماند تا میزبان بعد از رفع مانع دوباره تأیید کند.
+        this.send(ws, { type: "approve-blocked", reason: blockedReason });
+        await this.notifyHostQueue();
+        return;
+      }
+      // ثبت نهایی بدون await بین بازبینی و serialize (قفل اتاق هم برقرار است).
       const approved = Object.assign({}, target.att, {
         pending: false, token: crypto.randomUUID(),
         tokenExp: now + TOKEN_TTL_MS, joinedAt: now, lastAccrue: now, deadline: 0,
       });
       target.ws.serializeAttachment(approved);
-      if (approved.e2eePub) {
-        const pubs = (await this.ctx.storage.get("approvedPubs")) || [];
-        const key = approved.e2eePub.x + "." + approved.e2eePub.y;
-        if (!pubs.includes(key)) {
-          pubs.push(key);
-          await this.ctx.storage.put("approvedPubs", pubs.slice(-32));
-        }
-      }
-      await this.sendWelcome(target.ws, approved, await this.getSettings());
+      let resumeToken = null;
+      if (approved.e2eePub) resumeToken = await this.issueResumeToken(approved.e2eePub);
+      await this.sendWelcome(target.ws, approved, settings, resumeToken);
       await this.notifyHostQueue();
       return;
     }
@@ -783,28 +1138,35 @@ export class CallRoom {
           !/^[A-Za-z0-9_-]+$/.test(msg.iv) || !/^[A-Za-z0-9_-]+$/.test(msg.ct)) return;
       const times = this.rateOk(att, "epochTimes", 120, 60000);
       if (!times) return;
-      ws.serializeAttachment(Object.assign({}, att, { epochTimes: times }));
+      ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
+        { epochTimes: times }));
       const target = this.peers().find((p) => p.att.id === msg.to);
       if (target) {
-        this.send(target.ws, { type: "e2ee-epoch", from: att.id,
-          epoch: msg.epoch >>> 0, iv: msg.iv, ct: msg.ct });
+        const out = { type: "e2ee-epoch", from: att.id,
+          epoch: msg.epoch >>> 0, iv: msg.iv, ct: msg.ct };
+        if (Number.isInteger(msg.seq) && msg.seq >= 0 && msg.seq <= 2147483647) {
+          out.seq = msg.seq;
+        }
+        this.send(target.ws, out);
       }
       return;
     }
 
-    // اعلام «بدون رمزنگاری» بعد از هشدار و انتخاب صریح کاربر؛ نشانش برای همه می‌آید.
+    // «بدون رمزنگاری» فقط هنگام ورود (یا در صف تأیید) پذیرفته می‌شود؛
+    // عضو تأییدشده وسط تماس نمی‌تواند بی‌صدا به باز برگردد، باید دوباره وارد شود.
     if (msg.type === "e2ee-plain") {
-      if (!att.e2eePlain) {
-        ws.serializeAttachment(Object.assign({}, att, { e2eePlain: true }));
-        this.broadcast({ type: "e2ee-plain", id: att.id, name: att.name });
-      }
+      if (!att.e2eePlain) this.send(ws, { type: "plain-rejected" });
       return;
     }
 
     // کنترل‌های میزبان: غیرمیزبان نه در رابط می‌بیند، نه سرور قبول می‌کند.
     if (msg.type === "settings" || msg.type === "lock") {
       if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
-      const patch = msg.type === "lock" ? { locked: !!msg.locked } : msg.settings;
+      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
+      if (!hostTimes) return;
+      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
+      const patch = msg.type === "lock" ? { locked: !!msg.locked }
+        : (isPlainObject(msg.settings) ? msg.settings : {});
       const before = await this.getSettings();
       // رمزنگاری سرتاسری هنگام ساخته‌شدن اتاق قفل می‌شود و وسط تماس عوض نمی‌شود.
       const settings = await this.saveSettings(
@@ -819,10 +1181,12 @@ export class CallRoom {
 
     if (msg.type === "transfer-host") {
       if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
+      if (!hostTimes) return;
       if (typeof msg.id !== "string" || msg.id === att.id) return;
       const target = this.peers().find((p) => p.att.id === msg.id);
       if (!target) return;
-      ws.serializeAttachment(Object.assign({}, att, { host: false }));
+      ws.serializeAttachment(Object.assign({}, att, { host: false, hostTimes }));
       target.ws.serializeAttachment(Object.assign({}, target.att, { host: true }));
       await this.ctx.storage.put("hostId", target.att.id);
       this.broadcast({ type: "host-changed", hostId: target.att.id, name: target.att.name });
@@ -832,9 +1196,31 @@ export class CallRoom {
 
     if (msg.type === "kick") {
       if (!att.host) { this.send(ws, { type: "forbidden" }); return; }
+      const hostTimes = this.rateOk(att, "hostTimes", 120, 60000);
+      if (!hostTimes) return;
+      ws.serializeAttachment(Object.assign({}, att, { hostTimes }));
       if (typeof msg.id !== "string" || msg.id === att.id) return;
       const target = this.peers().find((p) => p.att.id === msg.id);
       if (!target) return;
+      // اخراج یعنی لغو تأیید و ممنوعیت همان کلید/منبع تا پایان عمر اتاق؛
+      // بازگشت خودکار با کلید قبلی یا همان منبع ممکن نیست.
+      const pubKey = target.att.e2eePub
+        ? target.att.e2eePub.x + "." + target.att.e2eePub.y : null;
+      if (pubKey) {
+        const pubs = ((await this.ctx.storage.get("approvedPubs")) || [])
+          .filter((k) => k !== pubKey);
+        await this.ctx.storage.put("approvedPubs", pubs);
+        const hashes = (await this.ctx.storage.get("resumeHashes")) || {};
+        delete hashes[pubKey];
+        await this.ctx.storage.put("resumeHashes", hashes);
+      }
+      const banned = await this.bannedSets();
+      if (pubKey) banned.pubs.add(pubKey);
+      if (target.att.src) banned.srcs.add(target.att.src);
+      await this.ctx.storage.put("banned", {
+        pubs: [...banned.pubs].slice(-64), srcs: [...banned.srcs].slice(-64),
+      });
+      this._leftBroadcast.add(msg.id);
       this.send(target.ws, { type: "kicked" });
       try { target.ws.close(4001, "kicked"); } catch (e) {}
       this.broadcast({ type: "peer-left", id: msg.id }, msg.id);
@@ -843,47 +1229,45 @@ export class CallRoom {
   }
 
   async webSocketClose(ws) {
+    return this.withLock(() => this.handleClose(ws));
+  }
+
+  async handleClose(ws) {
     const att = ws.deserializeAttachment();
-    if (!att || att.name === null) return;
-    if (att.pending) { await this.notifyHostQueue(); return; }
+    if (!att) return;
+    // close و error هر دو می‌آیند؛ فقط اولی اثر دارد.
+    if (this._closedHandled.has(att.id)) return;
+    this._closedHandled.add(att.id);
+    if (this._closedHandled.size > 512) {
+      for (const old of [...this._closedHandled].slice(0, 256)) {
+        this._closedHandled.delete(old);
+        this._leftBroadcast.delete(old);
+      }
+    }
+    if (att.name === null) { await this.scheduleAlarm(); return; }
+    if (att.pending) {
+      await this.notifyHostQueue();
+      await this.scheduleAlarm();
+      return;
+    }
     if (att.lastAccrue) {
       await this.accrue(Math.max(0, (Date.now() - att.lastAccrue) / 60000));
     }
-    const remaining = this.peers().filter((p) => p.att.id !== att.id);
-    this.broadcast({ type: "peer-left", id: att.id }, att.id);
-    if (remaining.length === 0 && this.pendingList().length) {
-      // میزبان رفت و کسی نمانده: قدیمی‌ترین منتظر، میزبان و تأییدشده می‌شود.
-      const next = this.pendingList()[0];
-      const now = Date.now();
-      const promoted = Object.assign({}, next.att, {
-        pending: false, host: true, token: crypto.randomUUID(),
-        tokenExp: now + TOKEN_TTL_MS, joinedAt: now, lastAccrue: now, deadline: 0,
-      });
-      next.ws.serializeAttachment(promoted);
-      await this.ctx.storage.put("hostId", promoted.id);
-      await this.ctx.storage.delete("emptySince");
-      await this.sendWelcome(next.ws, promoted, await this.getSettings());
-      await this.notifyHostQueue();
-      return;
+    const remaining = this.peers(); // سوکت بسته‌شده از حاضرها حذف شده است
+    if (!this._leftBroadcast.has(att.id)) {
+      this._leftBroadcast.add(att.id);
+      this.broadcast({ type: "peer-left", id: att.id }, att.id);
     }
     if (remaining.length === 0) {
-      await this.ctx.storage.delete("chat"); // تاریخچه فقط عمر اتاق را دارد
-      await this.ctx.storage.delete("approvedPubs");
-      await this.ctx.storage.delete("pwHash");
-      await this.ctx.storage.delete("pwAttempts");
+      // کسی نمانده: منتظرها میزبان نمی‌شوند و همه‌ی وضعیت اتاق پاک می‌شود.
+      this.closePendingHostLeft();
+      await this.resetRoomState();
       await this.ctx.storage.put("emptySince", Date.now());
-      await this.ctx.storage.setAlarm(Date.now() + EMPTY_ROOM_TTL_MS);
-    } else if (att.host &&
-               (await this.ctx.storage.get("hostId")) === att.id) {
-      // میزبان بدون واگذاری رفت: قدیمی‌ترین نفر باقی‌مانده میزبان می‌شود.
-      // (نگهبان hostId جلوی اجرای دوباره در close/error را می‌گیرد.)
-      remaining.sort((a, b) => (a.att.joinedAt || 0) - (b.att.joinedAt || 0));
-      const next = remaining[0];
-      next.ws.serializeAttachment(Object.assign({}, next.att, { host: true }));
-      await this.ctx.storage.put("hostId", next.att.id);
-      this.broadcast({ type: "host-changed", hostId: next.att.id, name: next.att.name });
-      await this.notifyHostQueue(); // صف انتظار به میزبان تازه می‌رسد
+      await this.scheduleAlarm();
+      return;
     }
+    await this.ensureHost(); // میزبان رفته باشد قدیمی‌ترین حاضر میزبان می‌شود
+    await this.scheduleAlarm();
   }
 
   async webSocketError(ws) {
@@ -917,27 +1301,43 @@ async function rateLimit(env, key, limit, windowMs) {
 }
 
 async function sfuCall(env, path, method, body) {
-  const res = await fetch(SFU_BASE + "/apps/" + env.SFU_APP_ID + path, {
-    method,
-    headers: {
-      Authorization: "Bearer " + env.SFU_APP_SECRET,
-      "Content-Type": "application/json",
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* پاسخ خالی */ }
-  return { status: res.status, data };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(SFU_BASE + "/apps/" + env.SFU_APP_ID + path, {
+      method,
+      signal: ctrl.signal,
+      headers: {
+        Authorization: "Bearer " + env.SFU_APP_SECRET,
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* پاسخ خالی */ }
+    // خطای ۵xx بالادست (مثلاً SDP خراب که SFU با ۵۰۰ رد می‌کند) خطای داخلی
+    // این Worker نیست؛ ۵۰۲ برمی‌گردانیم تا کلاینت/تست آن‌ها را قاطی نکنند.
+    if (res.status >= 500) return { status: 502, data: data || { error: "sfu-error" } };
+    return { status: res.status, data };
+  } catch (e) {
+    return { status: 502, data: { error: "sfu-unreachable" } };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function handleApi(request, env, url) {
   if (request.method !== "POST") return json({ error: "method" }, 405);
+  if (!originOk(request, url)) return json({ error: "bad-origin" }, 403);
   if (!env.SFU_APP_ID || !env.SFU_APP_SECRET) return json({ error: "sfu-not-configured" }, 503);
   if (!(await rateLimit(env, "api:" + (await ipHash(request)), 300, 60000))) {
     return json({ error: "rate-limited" }, 429);
   }
-  let body;
-  try { body = await request.json(); } catch (e) { return json({ error: "bad-json" }, 400); }
+  const parsed = await readJsonBody(request, 131072);
+  if (!parsed.ok) {
+    return json({ error: parsed.status === 413 ? "too-large" : "bad-json" }, parsed.status);
+  }
+  const body = parsed.body;
   const room = body.room;
   const authz = request.headers.get("Authorization") || "";
   const token = authz.startsWith("Bearer ") ? authz.slice(7) : "";
@@ -952,17 +1352,20 @@ async function handleApi(request, env, url) {
     const iceServers = [{ urls: "stun:stun.cloudflare.com:3478" }];
     if (env.TURN_KEY_ID && env.TURN_KEY_SECRET) {
       try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
         const res = await fetch(
           SFU_BASE + "/turn/keys/" + env.TURN_KEY_ID + "/credentials/generate-ice-servers",
           {
             method: "POST",
+            signal: ctrl.signal,
             headers: {
               Authorization: "Bearer " + env.TURN_KEY_SECRET,
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ ttl: TURN_TTL_S }),
           }
-        );
+        ).finally(() => clearTimeout(timer));
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.iceServers)) iceServers.push(...data.iceServers);
@@ -977,10 +1380,15 @@ async function handleApi(request, env, url) {
     if (!a.ok) return json({ error: a.data.error || "not-in-room" }, a.status);
     const usageStub = env.ROOMS.get(env.ROOMS.idFromName("__usage__"));
     const usage = await usageStub.fetch("https://internal/usage-get").then((r) => r.json()).catch(() => ({}));
-    if ((usage.minutes || 0) >= USAGE_CAP_MINUTES) return json({ error: "usage-cap" }, 429);
+    if ((usage.minutes || 0) >= USAGE_CAP_MINUTES) {
+      await auth("session-refund");
+      return json({ error: "usage-cap" }, 429);
+    }
     const r = await sfuCall(env, "/sessions/new", "POST"); // بدون body؛ {} خطای ۴۰۰ می‌دهد
     if (r.status < 300 && r.data && r.data.sessionId) {
       await auth("register-session", { sessionId: r.data.sessionId });
+    } else {
+      await auth("session-refund"); // شکست بالادست از سهم کاربر کم نمی‌کند
     }
     return json(r.data || { error: "sfu" }, r.status);
   }
@@ -1000,7 +1408,16 @@ async function handleApi(request, env, url) {
       tracks: a.data.tracks.map((t) => ({ location: "local", mid: t.mid, trackName: t.trackName })),
     });
     if (r.status < 300) {
-      await auth("published-record", { sessionId, tracks: a.data.tracks });
+      // فقط trackهای بدون خطا ثبت/اعلام می‌شوند.
+      const respTracks = r.data && Array.isArray(r.data.tracks) ? r.data.tracks : null;
+      const okTracks = a.data.tracks.filter((t, i) => {
+        if (!respTracks) return true;
+        const rt = respTracks.find((x) => x && x.trackName === t.trackName) || respTracks[i];
+        return !(rt && rt.errorCode);
+      });
+      if (okTracks.length) {
+        await auth("published-record", { sessionId, tracks: okTracks });
+      }
     }
     return json(r.data || { error: "sfu" }, r.status);
   }
@@ -1016,6 +1433,12 @@ async function handleApi(request, env, url) {
         trackName: String(t.trackName).slice(0, 80),
       })),
     });
+    if (r.status >= 300) {
+      await auth("subscribe-refund", { count: tracks.length });
+    } else if (r.data && Array.isArray(r.data.tracks)) {
+      const failed = r.data.tracks.filter((t) => t && t.errorCode).length;
+      if (failed) await auth("subscribe-refund", { count: failed });
+    }
     return json(r.data || { error: "sfu" }, r.status);
   }
 
@@ -1082,7 +1505,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v2";
+const CACHE = "khras-shell-v3";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -1097,6 +1520,18 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/ws/")) return;
+  if (url.pathname === "/" || url.pathname === "/index.html" ||
+      e.request.mode === "navigate") {
+    // پوسته‌ی صفحه اول از شبکه می‌آید تا نسخه‌ی تازه بماند؛ کش فقط پشتیبان آفلاین است.
+    e.respondWith(fetch(e.request).then((res) => {
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put("/", copy));
+      }
+      return res;
+    }).catch(() => caches.match("/")));
+    return;
+  }
   if (SHELL.includes(url.pathname)) {
     e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
   }
@@ -1117,6 +1552,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/ws/")) {
+      if (!originOk(request, url)) {
+        return new Response("bad origin", { status: 403, headers: withSec() });
+      }
       const room = url.pathname.slice(4);
       if (!ROOM_RE.test(room)) {
         return new Response("bad room", { status: 400, headers: withSec() });
@@ -1981,6 +2419,11 @@ var STRINGS = {
     passwordRate: "تلاش‌های اشتباه زیاد شد؛ چند دقیقه صبر کن.",
     passwordGo: "ورود با رمز",
     passwordSaved: "رمز اتاق ذخیره شد.",
+    passwordTooShort: "رمز اتاق باید دست‌کم ۴ حرف باشد.",
+    hostLeftMsg: "میزبان رفت و اتاق بسته شد؛ دوباره تلاش کن.",
+    bannedMsg: "میزبان تو رو از این اتاق بیرون کرده و برگشت ممکن نیست.",
+    approveBlocked: "الان نمی‌شود تأیید کرد؛ اتاق پر یا قفل است یا سقف مصرف تمام شده.",
+    plainRejected: "وسط تماس نمی‌شود بدون رمزنگاری شد؛ برای ادامه‌ی باز باید دوباره وارد شوی.",
   },
   en: {
     title: "Khras — group call room", appName: "Khras", tagline: "Our own group call room",
@@ -2077,6 +2520,11 @@ var STRINGS = {
     passwordRate: "Too many wrong attempts; wait a few minutes.",
     passwordGo: "Join with password",
     passwordSaved: "Room password saved.",
+    passwordTooShort: "The room password must be at least 4 characters.",
+    hostLeftMsg: "The host left and the room closed; please try again.",
+    bannedMsg: "The host removed you from this room and rejoining is not possible.",
+    approveBlocked: "Cannot approve right now; the room is full or locked, or the usage cap is reached.",
+    plainRejected: "You cannot switch to unencrypted mid-call; rejoin to continue unencrypted.",
   }
 };
 var lang = "fa";
@@ -2143,8 +2591,10 @@ $("roomChip").addEventListener("click", function () {
     var ta = document.createElement("textarea");
     ta.value = room; ta.style.position = "fixed"; ta.style.opacity = "0";
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand("copy"); done(); } catch (e) {}
+    var copied = false;
+    try { copied = document.execCommand("copy"); } catch (e) {}
     ta.remove();
+    if (copied) done(); else prompt(t("roomCode"), room);
   }
 });
 /* ورود با کد: کد تنها یا لینک کامل دعوت پذیرفته می‌شود */
@@ -2191,7 +2641,12 @@ $("codeInput").addEventListener("input", function () {
   $("codeInput").removeAttribute("aria-invalid");
 });
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
-function syncAvatar() { var n = $("name").value.trim();
+function cleanName(raw) {
+  return String(raw || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .trim().slice(0, 24).trim();
+}
+function syncAvatar() { var n = cleanName($("name").value);
   $("previewAvatar").textContent = n ? n[0] : (lang === "en" ? "?" : "؟"); }
 $("name").addEventListener("input", syncAvatar);
 syncAvatar();
@@ -2406,8 +2861,8 @@ function setBadges(entry) {
 function ensurePeer(peer) {
   var entry = peers.get(peer.id);
   if (!entry) {
-    var ui = makeTile(peer.name, false);
-    entry = { id: peer.id, name: peer.name, tile: ui.tile, video: ui.video, dot: ui.dot,
+    var ui = makeTile(cleanName(peer.name) || peer.name, false);
+    entry = { id: peer.id, name: cleanName(peer.name) || peer.name, tile: ui.tile, video: ui.video, dot: ui.dot,
               empty: ui.empty, badges: ui.badges, stream: new MediaStream(),
               screenStream: new MediaStream(), screenTile: null,
               subscribed: new Set(), state: peer.state || {}, handUp: !!peer.handUp,
@@ -2504,6 +2959,7 @@ async function startSfu(existingPeers) {
     }
     var entry = owner && peers.get(owner.id);
     if (!entry) return;
+    if (e.track.kind === "video") e.track.enabled = !audioOnly;
     if (owner.slot === "screen") {
       if (!entry.screenTile) {
         var ui = makeTile(entry.name + " · " + t("sharingBadge"), false);
@@ -2593,6 +3049,8 @@ async function publishTracks(items) {
         sessionDescription: { type: "offer", sdp: pc.localDescription.sdp },
         tracks: localTracks.map(function (x) { return { mid: x.transceiver.mid, slot: x.slot }; }),
       });
+      var failedPub = (published.tracks || []).find(function (x) { return x.errorCode; });
+      if (failedPub) throw new Error("track-" + failedPub.errorCode);
       await pc.setRemoteDescription(published.sessionDescription);
       break;
     } catch (e) {
@@ -2835,8 +3293,10 @@ function connectWs(isReconnect) {
   ws = sock;
   sock.onopen = function () {
     if (ws !== sock) { try { sock.close(); } catch (e) {} return; }
+    var resumeToken = null;
+    try { resumeToken = sessionStorage.getItem("khras-resume:" + room); } catch (e) {}
     sock.send(JSON.stringify({ type: "join", name: myName, settings: presetSettings,
-      roomPassword: lobbyPassword,
+      roomPassword: lobbyPassword, resumeToken: resumeToken,
       e2eePub: e2eeIdentity ? e2eeIdentity.pubJwk : null,
       e2eeSig: e2eeIdentity ? e2eeIdentity.sig : null,
       e2eePlain: plainMode || plainConsent,
@@ -2849,6 +3309,9 @@ function connectWs(isReconnect) {
     if (msg.type === "welcome") {
       joinedRoom = true; // از اینجا به بعد انتشار مجاز است، نه در لابی
       myId = msg.id; myToken = msg.token; myJoinedAt = msg.joinedAt || Date.now();
+      if (msg.resumeToken) {
+        try { sessionStorage.setItem("khras-resume:" + room, msg.resumeToken); } catch (e) {}
+      }
       isHost = !!msg.host; hostId = msg.hostId; roomLocked = !!msg.locked;
       applyRoomSettings(msg.settings);
       reconnectDelay = 1000;
@@ -2873,10 +3336,14 @@ function connectWs(isReconnect) {
           .then(function (continuePlain) {
             var pending = pendingWelcome; pendingWelcome = null;
             if (!continuePlain) { leaving = true; location.href = location.pathname; return; }
+            // وسط تماس برگشت به باز ممکن نیست؛ با رضایت صریح دوباره وارد می‌شویم
+            // تا میزبان/بقیه از اول نشان «بدون رمزنگاری» را ببینند.
             plainConsent = true; plainMode = true;
-            if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "e2ee-plain" }));
+            pendingWelcome = null;
             syncE2eeBadge();
-            if (pending) beginSfu(pending.peers, pending.isReconnect);
+            var oldSock = ws; ws = null; joinedRoom = false;
+            if (oldSock) { try { oldSock.close(); } catch (e) {} }
+            connectWs(true);
           });
       } else {
         if (roomIsE2ee() && plainConsent) plainMode = true;
@@ -2924,6 +3391,21 @@ function connectWs(isReconnect) {
       setStatus(t("approvalTimeout"));
       setTimeout(function () { location.href = location.pathname; }, 2600);
     }
+    else if (msg.type === "host-left") {
+      $("pendingSheet").hidden = true;
+      leaving = true;
+      setStatus(t("hostLeftMsg"));
+      setTimeout(function () { location.href = location.pathname; }, 2600);
+    }
+    else if (msg.type === "banned") {
+      kickedOut = true; leaving = true;
+      try { sessionStorage.removeItem("khras-resume:" + room); } catch (e) {}
+      setStatus(t("bannedMsg"));
+      setTimeout(function () { location.reload(); }, 2600);
+    }
+    else if (msg.type === "password-too-short") { setStatus(t("passwordTooShort")); }
+    else if (msg.type === "approve-blocked") { setStatus(t("approveBlocked")); }
+    else if (msg.type === "plain-rejected") { setStatus(t("plainRejected")); }
     else if (msg.type === "join-queue") { renderApproveQueue(msg.queue || []); }
     else if (msg.type === "e2ee-epoch") { handleEpochMsg(msg); }
     else if (msg.type === "e2ee-plain") {
@@ -3014,6 +3496,7 @@ function connectWs(isReconnect) {
     else if (msg.type === "usage-cap") { setStatus(t("usageCap")); leaving = true; }
     else if (msg.type === "kicked") {
       kickedOut = true; leaving = true;
+      try { sessionStorage.removeItem("khras-resume:" + room); } catch (e) {}
       setStatus(t("kicked"));
       setTimeout(function () { location.reload(); }, 2600);
     }
@@ -3100,17 +3583,35 @@ lobbyReady = (async function () {
   syncLobby();
 })();
 $("joinBtn").onclick = async function () {
+  if ($("joinBtn").disabled) return; // دوبار کلیک = دوبار ورود نمی‌شود
+  $("joinBtn").disabled = true;
+  if (lobbyPassword && lobbyPassword.length < 4) {
+    setStatus(t("passwordTooShort"));
+    $("joinBtn").disabled = false;
+    return;
+  }
   if (e2eeWanted() && !e2eeSupported && !plainConsent) {
     var continuePlain = await askPlainContinue("e2eeWarnUnsupported");
-    if (!continuePlain) return;
+    if (!continuePlain) { $("joinBtn").disabled = false; return; }
     plainConsent = true;
   }
   if (e2eeSupported) {
-    try { await prepareE2eeIdentity(); } catch (e) {}
+    try {
+      var identity = await prepareE2eeIdentity();
+      if (!identity) throw new Error("no-identity");
+    } catch (e) {
+      // ساخت کلید نشد: بی‌صدا باز ادامه نمی‌دهیم؛ مسیر هشدار «بدون رمزنگاری».
+      e2eeIdentity = null;
+      e2eeSupported = false;
+      if (e2eeWanted() && !plainConsent) {
+        var continuePlain2 = await askPlainContinue("e2eeWarnUnsupported");
+        if (!continuePlain2) { $("joinBtn").disabled = false; return; }
+        plainConsent = true;
+      }
+    }
   }
-  myName = $("name").value.trim() || t("guest");
+  myName = cleanName($("name").value) || t("guest");
   try { localStorage.setItem("tamas-name", myName); } catch (e) {}
-  $("joinBtn").disabled = true;
   setStatus(t("gettingMedia"));
   if (lobbyReady) await lobbyReady;
   if (!localStream) localStream = await getMedia();
@@ -3347,6 +3848,9 @@ function setAudioOnly(on) {
   }
   peers.forEach(function (entry) {
     entry.stream.getVideoTracks().forEach(function (x) { x.enabled = !on; });
+    if (entry.screenStream) {
+      entry.screenStream.getVideoTracks().forEach(function (x) { x.enabled = !on; });
+    }
     entry.empty.style.display = on ? "flex" : (entry.state && entry.state.camOn === false ? "flex" : "none");
   });
   syncButtons(); sendState();
@@ -3513,6 +4017,7 @@ $("approveNo").onclick = function () {
 };
 $("roomPasswordInput").addEventListener("change", function () {
   var value = $("roomPasswordInput").value;
+  if (value && value.length < 4) { setStatus(t("passwordTooShort")); return; }
   if (settingsMode === "lobby") {
     lobbyPassword = value;
     presetSettings.hasPassword = !!value;
@@ -3573,6 +4078,8 @@ var e2eeIdentity = null;       // { privateKey, pubJwk, sig }
 var plainConsent = false;      // کاربر بعد از هشدار، ادامه‌ی بدون رمزنگاری را انتخاب کرد
 var plainMode = false;         // من در این اتاق بدون رمزنگاری‌ام
 var epochReady = false;
+var epochSeqOut = 0;          // شماره‌ی یکنواخت توزیع کلید دوره (ضد بازپخش)
+var epochSeqIn = {};          // آخرین شماره‌ی پذیرفته از هر توزیع‌کننده
 var rotateTimer = null;
 var pendingWelcome = null;
 var lockedChats = [];          // { msg, el } پیام‌هایی که هنوز کلیدشان نیامده
@@ -3605,8 +4112,9 @@ function markPlainSender(id) {
 async function prepareE2eeIdentity() {
   // جفت‌کلید روی همین گوشی ساخته می‌شود؛ کلید خصوصی هرگز از گوشی بیرون نمی‌رود.
   if (e2eeIdentity || !e2eeSupported) return e2eeIdentity;
+  // کلید خصوصی غیرقابل‌استخراج است؛ فقط کلید عمومی بیرون می‌رود.
   var pair = await crypto.subtle.generateKey(
-    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
   var pubJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
   e2eeIdentity = {
     privateKey: pair.privateKey,
@@ -3671,17 +4179,20 @@ async function rotateEpoch() {
   var epochId = crypto.getRandomValues(new Uint32Array(1))[0];
   var epochKey = crypto.getRandomValues(new Uint8Array(32));
   setEpochEverywhere(epochId, epochKey);
+  var seq = ++epochSeqOut;
   var targets = [];
   peers.forEach(function (entry) { targets.push(entry); });
   for (var i = 0; i < targets.length; i++) {
     var entry = targets[i];
     if (entry.e2eePlain || !entry.e2eePub) continue;
-    if (!(await verifyPeerPub(entry))) continue; // کلید عمومی جعلی کلید دوره نمی‌گیرد
-    var wrapped = await wrapKeyFor(entry, epochId, epochKey);
-    if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: "e2ee-epoch", to: entry.id,
-        epoch: epochId, iv: wrapped.iv, ct: wrapped.ct }));
-    }
+    try {
+      if (!(await verifyPeerPub(entry))) continue; // کلید عمومی جعلی کلید دوره نمی‌گیرد
+      var wrapped = await wrapKeyFor(entry, epochId, epochKey);
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: "e2ee-epoch", to: entry.id,
+          epoch: epochId, seq: seq, iv: wrapped.iv, ct: wrapped.ct }));
+      }
+    } catch (e) { /* خرابی یک گیرنده، بقیه را از کلید دوره محروم نمی‌کند */ }
   }
   updateVerifyCode();
 }
@@ -3690,10 +4201,14 @@ async function handleEpochMsg(msg) {
   var sender = peers.get(msg.from);
   if (!sender || !sender.e2eePub) return;
   if (distributorId() !== msg.from) return; // فقط توزیع‌کننده کلید دوره می‌دهد
+  // بازپخش بسته‌ی قدیمی همان توزیع‌کننده رد می‌شود؛ نبود شماره یعنی مشتری قدیمی.
+  var hasSeq = Number.isInteger(msg.seq) && msg.seq >= 0;
+  if (hasSeq && msg.seq <= (epochSeqIn[msg.from] || 0)) return;
   if (!(await verifyPeerPub(sender))) return;
   try {
     var epochKey = await unwrapEpoch(msg, sender);
     if (epochKey.length === 32) {
+      if (hasSeq) epochSeqIn[msg.from] = msg.seq;
       setEpochEverywhere(msg.epoch, epochKey);
       updateVerifyCode();
     }
@@ -3740,7 +4255,17 @@ function syncE2eeBadge() {
 }
 
 function attachTransform(kind, senderOrReceiver, opts) {
-  if (!canEncrypt()) return;
+  if (!canEncrypt()) return true;
+  function failClosed() {
+    // خرابی رمزنگاری = قطع همان مسیر، نه ارسال/دریافت باز.
+    setStatus(t("e2eeFailed"));
+    if (kind === "sender" && senderOrReceiver.replaceTrack) {
+      senderOrReceiver.replaceTrack(null).catch(function () {});
+    } else if (senderOrReceiver.track) {
+      senderOrReceiver.track.enabled = false;
+    }
+    return false;
+  }
   try {
     if (typeof RTCRtpScriptTransform !== "undefined") {
       var worker = ensureE2eeWorker();
@@ -3754,7 +4279,7 @@ function attachTransform(kind, senderOrReceiver, opts) {
           if (entry.e2eePlain) workerPost({ type: "plain", id: entry.id, plain: true });
         });
         senderOrReceiver.transform = new RTCRtpScriptTransform(worker, opts);
-        return;
+        return true;
       }
     }
     if (senderOrReceiver.createEncodedStreams) {
@@ -3772,14 +4297,12 @@ function attachTransform(kind, senderOrReceiver, opts) {
         },
       });
       streams.readable.pipeThrough(transform).pipeTo(streams.writable)
-        .catch(function () {});
+        .catch(function () { failClosed(); });
+      return true;
     }
+    return failClosed(); // هیچ مسیر رمزنگاری نیست: باز نمی‌فرستیم
   } catch (e) {
-    // خرابی رمزنگاری = قطع همان مسیر، نه ارسال باز.
-    setStatus(t("e2eeFailed"));
-    if (kind === "sender" && senderOrReceiver.replaceTrack) {
-      senderOrReceiver.replaceTrack(null).catch(function () {});
-    }
+    return failClosed();
   }
 }
 var e2eeEpochBytes = null;
@@ -4034,8 +4557,10 @@ function copyText(text, doneMsg) {
     var ta = document.createElement("textarea");
     ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand("copy"); done(); } catch (e) { prompt(t("roomLink"), text); }
+    var copied = false;
+    try { copied = document.execCommand("copy"); } catch (e) {}
     ta.remove();
+    if (copied) done(); else prompt(t("roomLink"), text);
   }
 }
 function openShare() {

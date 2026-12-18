@@ -31,11 +31,11 @@
 | Cloudflare Realtime SFU | مرکز تماس؛ هر گوشی صدا و تصویرش را یک بار می‌فرستد و SFU برای بقیه پخش می‌کند |
 | Cloudflare Realtime TURN | راه پشتیبان برای شبکه‌هایی که اتصال مستقیم را نمی‌گذارند؛ اعتبار کوتاه‌عمر از طرف Worker صادر می‌شود |
 
-ورود فقط با لینک اتاق است؛ کد اتاق تصادفی و حدس‌نزدنی ساخته می‌شود. هر نفر بعد از ورود یک توکن کوتاه‌عمر می‌گیرد و فراخوانی‌های API فقط با همان توکن پذیرفته می‌شوند.
+ورود با لینک یا کد اتاق است؛ کد ساخته‌شده ۱۲ حرف تصادفی و حدس‌نزدنی است. در اتاق عمومی کد مثل دعوت‌نامه است (هرکس آن را داشته باشد مستقیم وارد می‌شود)؛ اتاق خصوصی تأیید میزبان می‌خواهد و رمز اتاق هم می‌تواند رویش باشد. هر نفر بعد از ورود یک توکن کوتاه‌عمر می‌گیرد و فراخوانی‌های API فقط با همان توکن پذیرفته می‌شوند.
 
 ### رایگان ماندن
 
-Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ سقف مصرف داخلی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، تقریباً ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، اتاق تازه را می‌بندد.
+Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ یک سقف مصرف داخلیِ برآوردی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، با فرض تقریباً ۴۵ مگابایت خروجی برای هر دقیقه یعنی حدود ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، ورود تازه را می‌بندد. این سقف اندازه‌گیری واقعی ترافیک کلادفلر نیست؛ مصرف واقعی با کیفیت تصویر، اشتراک صفحه و حالت فقط‌صدا فرق می‌کند، پس سقف ممکن است کمی زودتر یا دیرتر از مصرف واقعی عمل کند.
 
 ### راه‌اندازی
 
@@ -57,22 +57,34 @@ git clone https://github.com/SPARKY-CR/khras && cd khras
 
 **راه ۳ — دستی:** کلیدها را فقط به‌صورت secret بگذارید، هرگز داخل کد یا فایل کانفیگ:
 
+چون `SFU_APP_ID` و `SFU_APP_SECRET` در `wrangler.toml` اجباری اعلام شده‌اند، دیپلوی اول باید secretها را همراهش ببرد؛ یک فایل موقت بیرون از ریپو بسازید و بعد از دیپلوی پاکش کنید:
+
 ```bash
-wrangler secret put SFU_APP_ID
-wrangler secret put SFU_APP_SECRET
-wrangler secret put TURN_KEY_ID       # اختیاری
-wrangler secret put TURN_KEY_SECRET   # اختیاری
-wrangler deploy
+cat > /tmp/khras-secrets.env <<'EOF'
+SFU_APP_ID=<...>
+SFU_APP_SECRET=<...>
+TURN_KEY_ID=<...>        # اختیاری
+TURN_KEY_SECRET=<...>    # اختیاری
+EOF
+chmod 600 /tmp/khras-secrets.env
+wrangler deploy --secrets-file /tmp/khras-secrets.env
+rm /tmp/khras-secrets.env
 ```
+
+بعد از دیپلوی اول، عوض‌کردن هر secret با `wrangler secret put <NAME>` انجام می‌شود.
 
 ### تست
 
 ```bash
-node test/sfu.mjs https://<your-worker>.workers.dev
-node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش
+node test/bot.mjs        # ربات تلگرام با API جعلی؛ بدون شبکه
+node test/e2ee.mjs       # واحد رمزنگاری سرتاسری: فریم، چت، چرخش کلید، دستکاری
+node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش (بخش زنده با دادن نشانی ورکر)
+./setup.sh --self-test   # تست آفلاین اسکریپت نصب
+node test/sfu.mjs https://<your-worker>.workers.dev            # زنده: صفحه، حضور، API و session واقعی SFU
+node test/host-settings.mjs https://<your-worker>.workers.dev  # زنده: قوانین میزبان و تنظیمات اتاق
 ```
 
-تست، صفحه، ورود دو کلاینت به اتاق، احراز هویت API، گرفتن ICE (شامل TURN) و ساخت session واقعی روی SFU را بررسی می‌کند. صدا و تصویر واقعی فقط با گوشی واقعی قابل تست است.
+تست‌های زنده صفحه، ورود دو کلاینت به اتاق، احراز هویت API، گرفتن ICE (شامل TURN)، ساخت session واقعی روی SFU و قوانین میزبان را بررسی می‌کنند و با هر شکست خروجی غیرصفر می‌دهند. صدا و تصویر واقعی فقط با گوشی واقعی قابل تست است.
 
 ### امکانات
 
@@ -86,9 +98,10 @@ node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش
 | فقط صدا (کم‌مصرف) | تصویر نه فرستاده می‌شود نه گرفته |
 | چرخوندن دوربین | جلو/پشت بدون قطع تماس |
 | اتصال دوباره‌ی خودکار | قطع شدن شبکه، ورود دوباره به همان اتاق |
-| کنترل میزبان | سازنده‌ی اتاق میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
+| کنترل میزبان | اولین نفری که وارد اتاق شود میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
 | PWA | قابل نصب روی گوشی؛ فقط پوسته‌ی برنامه کش می‌شود، نه رسانه و API |
-| رمزنگاری سرتاسری | اتاق خصوصی با تأیید میزبان یا عمومی با ورود مستقیم؛ کلید روی گوشی‌ها می‌ماند و با هر ورود/خروج می‌چرخد؛ رمز اتاق اختیاری |
+| رمزنگاری سرتاسری (اختیاری، پیش‌فرض خاموش) | میزبان در تنظیمات لابی روشنش می‌کند؛ اتاق خصوصی با تأیید میزبان یا عمومی با ورود مستقیم؛ کلید روی گوشی‌ها می‌ماند و با هر ورود/خروج می‌چرخد؛ رمز اتاق اختیاری |
+| ورود با کد و چیدمان‌ها | ورود با لینک، کد اتاق یا کیو‌آر؛ چیدمان از ۱ تا ۸ نفر (تصویر شناور، شبکه و حالت برجسته برای اشتراک صفحه) |
 
 ### امنیت
 
@@ -98,7 +111,7 @@ node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش
 - توکن ورود ۶ ساعت اعتبار دارد و در هدر `Authorization: Bearer` فرستاده می‌شود؛ اعتبار TURN یک ساعت است.
 - هدرهای امنیتی: CSP، `frame-ancestors 'none'`، `Referrer-Policy: no-referrer`، `nosniff` و Permissions-Policy محدود به خود سایت.
 - چت فقط به‌صورت متن نمایش داده می‌شود (بدون اجرای HTML) و سقف طول و نرخ دارد.
-- **رمزنگاری سرتاسری (E2EE):** در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۳۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود.
+- **رمزنگاری سرتاسری (E2EE) اختیاری و پیش‌فرض خاموش است؛** میزبان در تنظیمات لابی روشنش می‌کند. در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۳۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود.
 - مرورگری که رمزنگاری را پشتیبانی نکند هشدار روشن می‌گیرد و فقط با انتخاب خودش بدون رمزنگاری وارد می‌شود؛ نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود و هیچ ورود بی‌صدای بدون قفلی وجود ندارد.
 - مرز صادقانه: اسم‌ها، زمان ورود/خروج و IPها برای کلادفلر دیده می‌شوند؛ محتوای صدا، تصویر و چت دیده نمی‌شود. هر شرکت‌کننده می‌تواند از صفحه‌اش فیلم بگیرد. چون صفحه از سرور می‌آید، اعتماد به کد صفحه همان محدودیت همه‌ی E2EEهای تحت وب است؛ کد متن‌باز است تا بررسی شود.
 
@@ -106,7 +119,7 @@ node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش
 
 - نسخه‌ی SFU ساخته و دیپلوی شده است؛ تست خودکار بالا پاس می‌شود.
 - تست صدا و تصویر با دو گوشی واقعی (وای‌فای و اینترنت موبایل، بدون فیلترشکن) هنوز انجام نشده است.
-- ربات تلگرام برای فرستادن لینک در پوشه‌ی `bot/` آماده است و فقط به توکن BotFather نیاز دارد.
+- ربات تلگرام برای فرستادن لینک در پوشه‌ی `bot/` آماده است؛ یک Worker جداست (`bot/wrangler.toml`) و به توکن BotFather، نشانی خراس و `WEBHOOK_SECRET` اجباری نیاز دارد (راه‌اندازی در `bot/README.md`). اتاقی که ربات می‌سازد پیش‌فرض E2EE ندارد و اولین واردشونده میزبان و صاحب تنظیمات است؛ ربات همین را در پیامش می‌گوید.
 - رمزنگاری سرتاسری، تأیید میزبان، اتاق عمومی/خصوصی و رمز اتاق ساخته و با تست خودکار و مرورگر هدلس سنجیده شده‌اند؛ اندازه‌گیری روی گوشی واقعی ضعیف و سافاری واقعی هنوز مانده است.
 
 ### الهام و اعتبار
@@ -141,11 +154,11 @@ Call services already exist, but in some places they are filtered and need a VPN
 | Cloudflare Realtime SFU | The call center; each phone sends its audio/video once and the SFU distributes it to everyone else |
 | Cloudflare Realtime TURN | Fallback for networks that block direct connections; short-lived credentials are issued by the Worker |
 
-Entry is by room link only; the room code is random and hard to guess. After joining, each person gets a short-lived token, and API calls are accepted only with that token.
+Entry is by room link or room code; generated codes are 12 random, hard-to-guess characters. In a public room the code is an invite (anyone holding it joins directly); a private room needs host approval and can also have a room password. After joining, each person gets a short-lived token, and API calls are accepted only with that token.
 
 ### Staying free
 
-The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal usage cap (~17,000 participant-minutes/month, roughly 765 GB) stops new rooms before paid territory.
+The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal, estimated usage cap (~17,000 participant-minutes/month, assuming roughly 45 MB of egress per minute, i.e. about 765 GB) stops new joins before paid territory. The cap is not a measurement of real Cloudflare egress; actual usage varies with video quality, screen sharing and audio-only mode, so it may trip a little early or late relative to real usage.
 
 ### Setup
 
@@ -167,21 +180,34 @@ git clone https://github.com/SPARKY-CR/khras && cd khras
 
 **Way 3 — manual:** set the keys only as secrets, never in code or config files:
 
+Because `SFU_APP_ID` and `SFU_APP_SECRET` are declared required in `wrangler.toml`, the first deploy must carry the secrets along; use a temporary file outside the repo and delete it after deploying:
+
 ```bash
-wrangler secret put SFU_APP_ID
-wrangler secret put SFU_APP_SECRET
-wrangler secret put TURN_KEY_ID       # optional
-wrangler secret put TURN_KEY_SECRET   # optional
-wrangler deploy
+cat > /tmp/khras-secrets.env <<'EOF'
+SFU_APP_ID=<...>
+SFU_APP_SECRET=<...>
+TURN_KEY_ID=<...>        # optional
+TURN_KEY_SECRET=<...>    # optional
+EOF
+chmod 600 /tmp/khras-secrets.env
+wrangler deploy --secrets-file /tmp/khras-secrets.env
+rm /tmp/khras-secrets.env
 ```
+
+After the first deploy, change any secret with `wrangler secret put <NAME>`.
 
 ### Test
 
 ```bash
-node test/sfu.mjs https://<your-worker>.workers.dev
+node test/bot.mjs        # Telegram bot against a fake API; no network
+node test/e2ee.mjs       # E2EE unit test: frames, chat, key rotation, tampering
+node test/password.mjs   # room-password security: PBKDF2 and attempt caps (live part with a worker URL)
+./setup.sh --self-test   # offline setup-script tests
+node test/sfu.mjs https://<your-worker>.workers.dev            # live: page, presence, API, real SFU session
+node test/host-settings.mjs https://<your-worker>.workers.dev  # live: host rules and room settings
 ```
 
-The test checks the page, two clients joining a room, API authentication, ICE retrieval (including TURN), and creating a real SFU session. Real audio/video can only be tested on real phones.
+The live tests check the page, two clients joining a room, API authentication, ICE retrieval (including TURN), creating a real SFU session, and the host rules, and exit nonzero on any failure. Real audio/video can only be tested on real phones.
 
 ### Features
 
@@ -195,9 +221,10 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 | Audio only (data saver) | Video is neither sent nor received |
 | Camera flip | Front/back without dropping the call |
 | Auto-reconnect | Network drops rejoin the same room |
-| Host controls | The room creator is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
+| Host controls | The first person to enter the room is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
 | PWA | Installable; only the app shell is cached, never media or API |
-| End-to-end encryption | Private room with host approval or public room with direct join; keys stay on phones and rotate on every join/leave; optional room password |
+| End-to-end encryption (opt-in, off by default) | The host turns it on in the lobby settings; private room with host approval or public room with direct join; keys stay on phones and rotate on every join/leave; optional room password |
+| Join by code & layouts | Join by link, room code, or QR; layouts for 1–8 people (floating self-view, grid, and spotlight for screen sharing) |
 
 ### Security
 
@@ -207,7 +234,7 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 - Join tokens last 6 hours and travel in the `Authorization: Bearer` header; TURN credentials last 1 hour.
 - Security headers: CSP, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, and a self-only Permissions-Policy.
 - Chat renders as text only (no HTML execution) with length and rate caps.
-- **End-to-end encryption (E2EE):** in an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 30 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops.
+- **End-to-end encryption (E2EE) is opt-in and off by default;** the host turns it on in the lobby settings. In an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 30 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops.
 - A browser without encryption support gets a clear warning and joins unencrypted only by its own explicit choice; the "no end-to-end encryption" badge is visible to everyone and there is no silent unencrypted path.
 - Honest limits: names, join/leave times and IPs are visible to Cloudflare; audio, video and chat content is not. Any participant can record their screen. Because the page comes from the server, trusting the page code is the same limit as every web E2EE; the code is open source so it can be checked.
 
@@ -215,7 +242,7 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 
 - The SFU version is built and deployed; the automated test above passes.
 - Real two-phone audio/video testing (Wi-Fi and mobile data, no VPN) has not been done yet.
-- The Telegram invite bot is ready in `bot/` and only needs a BotFather token.
+- The Telegram invite bot is ready in `bot/`; it is a separate Worker (`bot/wrangler.toml`) needing a BotFather token, your Khras URL, and a mandatory `WEBHOOK_SECRET` (setup in `bot/README.md`). A room it creates is not E2EE by default and the first person to enter is host and owns the settings; the bot says so in its message.
 - End-to-end encryption, host approval, public/private rooms and room password are built and checked with automated and headless-browser tests; measuring on a real weak phone and real Safari still remains.
 
 ### Inspiration and credit
