@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v29";
+const CACHE = "khras-shell-v30";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4507,6 +4507,10 @@ const PAGE = `<!doctype html>
   #controls button { background:rgba(255,255,255,.08); }
   #typingLine { color:var(--mist); font-size:12.5px; min-height:18px; text-align:center; }
   .msg { touch-action:pan-y; }
+  body.chatonly #chatTargetRow { position:fixed; z-index:61; top:calc(70px + env(safe-area-inset-top)); inset-inline-end:12px; width:118px; margin:0; }
+  body.chatonly #chatTargetRow label { display:none; }
+  body.chatonly #chatTarget { width:100%; height:38px; padding:0 10px; font-size:13px; border-radius:999px; background:rgba(18,18,18,.88); border:1px solid rgba(245,176,65,.5); color:var(--foam); }
+  @media (max-width:430px) { body.chatonly #chatTargetRow { width:96px; inset-inline-end:8px; } body.chatonly #modeTabs button { padding:0 20px; } }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
