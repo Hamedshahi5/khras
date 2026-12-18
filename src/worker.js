@@ -1360,7 +1360,9 @@ const PAGE = `<!doctype html>
   #grid { position:fixed; inset:0; z-index:1; display:grid; gap:2px; background:#000;
           grid-template-columns:1fr; grid-auto-rows:1fr; }
   #grid[hidden] { display:none; }
-  #grid[data-cols="2"] { grid-template-columns:1fr 1fr; }
+  #grid[data-cols="2"] { grid-template-columns:1fr 1fr; box-sizing:border-box;
+          padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
+  #grid[data-cols="2"] .tile.last-row .label { bottom:12px; }
   @media (orientation:landscape) { #grid[data-remotes="2"] { grid-template-columns:1fr 1fr; } }
   #grid.spotlight { grid-template-columns:repeat(auto-fit,minmax(84px,1fr));
                     grid-template-rows:1fr 104px; grid-auto-rows:104px; }
