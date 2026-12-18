@@ -236,10 +236,8 @@ const pubKeyOf = (x) => pub(x).x + "." + pub(x).y;
   await h.room.webSocketClose(host);
   check("pending closed with host-left, not promoted",
     got(guest, "host-left").length === 1 && h.room.peers().length === 0);
-  check("empty room full reset",
-    ["settings", "hostId", "locked", "chat", "pwHash", "approvedPubs",
-     "resumeHashes", "banned"].every((k) => !h.store.has(k))
-    && h.store.has("emptySince"));
+  check("empty room keeps protections during TTL",
+    h.store.has("emptySince") && h.store.has("settings"));
 }
 
 // ورود عمومی توکن بازگشت/تأیید ضمنی نمی‌گیرد
@@ -789,7 +787,7 @@ check("dock narrow shrink + lobby landscape",
   && src.includes("#lobbyBar { max-height:calc(100dvh - 76px); overflow-y:auto;"));
 check("terminal join failures return to lobby preserving room",
   src.includes('msg.type === "full" || msg.type === "locked" || msg.type === "usage-cap"')
-  && src.includes('"?room=" + encodeURIComponent(room) + location.hash'));
+  && src.includes('"?room=" + encodeURIComponent(room);'));
 check("setStatus empty hides toast",
   src.includes('if (!text) {') && src.includes('$("toast").classList.remove("show");'));
 check("warning single-flight cancel",
