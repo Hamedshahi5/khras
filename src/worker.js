@@ -15,6 +15,8 @@ const TURN_TTL_S = 3600; // اعتبار TURN: ۱ ساعت
 // سقف مصرف داخلی: هر دقیقه‌ی شرکت‌کننده ≈ ۴۵ مگابایت خروجی (چند جریان ویدیو)،
 // پس ۱۷٬۰۰۰ دقیقه ≈ ۷۶۵ گیگابایت؛ پیش از رسیدن به ۱۰۰۰ گیگ رایگان، اتاق تازه بسته می‌شود.
 const USAGE_CAP_MINUTES = 17000;
+const USAGE_MB_PER_MINUTE = 45; // برآورد خروجی هر دقیقه‌ی شرکت‌کننده
+const USAGE_CAP_GB = USAGE_CAP_MINUTES * USAGE_MB_PER_MINUTE / 1000; // ≈۷۶۵ گیگ
 const EMPTY_ROOM_TTL_MS = 10 * 60 * 1000;
 // رمز اتاق: سقف تلاش اشتباه در هر پنجره؛ بعد از سقف، رمز اصلاً بررسی نمی‌شود
 // (حتی رمز درست) تا حدس‌زدن متوقف شود. سقف هر منبع جدا از سقف کل اتاق است
@@ -192,6 +194,7 @@ export class CallRoom {
       joinedAt: att.joinedAt,
       hostId: att.host ? att.id : (await this.ctx.storage.get("hostId")) || null,
       locked: settings.locked, settings,
+      usage: att.host ? await this.usageInfo() : null,
       peers: others.map((p) => this.publicPeer(p.att)),
     });
     this.broadcast({ type: "peer-joined", peer: this.publicPeer(att) }, att.id);
@@ -464,6 +467,7 @@ export class CallRoom {
       await this.ctx.storage.put("hostId", host.att.id);
       this.broadcast({ type: "host-changed", hostId: host.att.id, name: host.att.name });
       await this.notifyHostQueue();
+      await this.sendUsageToHost();
     }
     return host;
   }
@@ -514,6 +518,26 @@ export class CallRoom {
       const data = await res.json();
       return data.minutes || 0;
     } catch (e) { return 0; }
+  }
+
+  // مقدار مصرف ماه برای نمایش به میزبان: دقیقه، برآورد گیگ و درصد سقف.
+  async usageInfo() {
+    const minutes = Math.max(0, await this.usageMinutes());
+    return {
+      minutes: Math.round(minutes),
+      capMinutes: USAGE_CAP_MINUTES,
+      estGb: Math.round(minutes * USAGE_MB_PER_MINUTE / 1000 * 10) / 10,
+      capGb: USAGE_CAP_GB,
+      percent: Math.min(100, Math.round(minutes / USAGE_CAP_MINUTES * 1000) / 10),
+    };
+  }
+
+  // مصرف فقط برای میزبان فرستاده می‌شود، نه بقیه‌ی اتاق.
+  async sendUsageToHost() {
+    const hostId = await this.ctx.storage.get("hostId");
+    const host = this.peers().find((p) => p.att.id === hostId) ||
+                 this.peers().find((p) => p.att.host);
+    if (host) this.send(host.ws, { type: "usage", usage: await this.usageInfo() });
   }
 
   async accrue(minutes) {
@@ -973,11 +997,6 @@ export class CallRoom {
       ws.serializeAttachment(Object.assign({}, ws.deserializeAttachment() || att,
         { pingTimes }));
       await this.withLock(() => this.ensureHost());
-      const settings = await this.getSettings();
-      this.send(ws, { type: "sync", settings, locked: settings.locked,
-        hostId: (await this.ctx.storage.get("hostId")) || null,
-        peers: this.peers().filter((p) => p.att.id !== att.id)
-          .map((p) => this.publicPeer(p.att)) });
       const now = Date.now();
       const fresh = ws.deserializeAttachment() || att;
       if (now - (fresh.lastAccrue || now) >= 25000) {
@@ -985,6 +1004,14 @@ export class CallRoom {
         ws.serializeAttachment(Object.assign({}, fresh, { lastAccrue: now }));
         await this.accrue(minutes);
       }
+      const settings = await this.getSettings();
+      const meNow = ws.deserializeAttachment() || fresh;
+      this.send(ws, { type: "sync", settings, locked: settings.locked,
+        hostId: (await this.ctx.storage.get("hostId")) || null,
+        // به‌روزرسانی دوره‌ای مصرف (با هر ping) فقط برای میزبان.
+        usage: meNow.host ? await this.usageInfo() : null,
+        peers: this.peers().filter((p) => p.att.id !== att.id)
+          .map((p) => this.publicPeer(p.att)) });
       return;
     }
 
@@ -1191,6 +1218,7 @@ export class CallRoom {
       await this.ctx.storage.put("hostId", target.att.id);
       this.broadcast({ type: "host-changed", hostId: target.att.id, name: target.att.name });
       await this.notifyHostQueue();
+      await this.sendUsageToHost();
       return;
     }
 
@@ -2130,6 +2158,21 @@ const PAGE = `<!doctype html>
   #e2eeBadge.plain { color:#ff8a7a; border-color:rgba(255,138,122,.65); }
   #e2eeBadge.wait { color:var(--amber); border-color:rgba(255,184,77,.6); }
   #verifyCode { color:var(--mist); font-size:12.5px; margin-top:10px; direction:ltr; }
+  /* نشان مصرف ماه: همیشه بالای صفحه، فقط برای میزبان */
+  #usageBadge { position:fixed; z-index:21; top:calc(98px + env(safe-area-inset-top));
+               inset-inline-start:16px; max-width:min(80vw, 330px); border-radius:16px;
+               padding:7px 12px 9px; font-size:12px; font-weight:700; line-height:1.7;
+               background:rgba(10,10,10,.78); border:1px solid rgba(255,184,77,.55);
+               color:var(--foam); pointer-events:none; backdrop-filter:blur(6px); }
+  #usageBadge[hidden] { display:none; }
+  #usageBadge .uTitle { color:var(--amber); font-weight:800; }
+  #usageBadge .uDetail { color:var(--mist); font-weight:600; font-size:11.5px; }
+  #usageBadge .uBar { height:5px; border-radius:999px; background:rgba(255,255,255,.16);
+               margin-top:5px; overflow:hidden; }
+  #usageBadge .uFill { height:100%; width:0; border-radius:999px; background:var(--amber); }
+  #usageBadge.warn { border-color:rgba(255,107,94,.8); }
+  #usageBadge.warn .uTitle { color:#ff8a7a; }
+  #usageBadge.warn .uFill { background:var(--red); }
   #approveCard { position:fixed; z-index:55; inset-inline:16px;
                  bottom:calc(96px + env(safe-area-inset-bottom));
                  max-width:430px; margin:0 auto; background:#141414;
@@ -2196,6 +2239,7 @@ const PAGE = `<!doctype html>
   <button type="button" id="handBtn">✋ <span data-i18n="raiseHand">دست</span></button>
 </div></div>
 <div id="e2eeBadge" hidden></div>
+<div id="usageBadge" hidden role="status"></div>
 <div id="waiting"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span></div>
 <div id="toast" role="status"><span></span></div>
 <div id="shareSheet" class="sheetWrap" hidden>
@@ -2353,6 +2397,8 @@ var STRINGS = {
     roomFull: "اتاق پره؛ حداکثر {max} نفر.",
     roomLockedJoin: "اتاق قفله؛ میزبان ورود تازه رو بسته.",
     usageCap: "سقف مصرف رایگان این ماه تموم شده؛ تماس تازه فعلاً ممکن نیست.",
+    usageTitle: "مصرف این ماه: {percent}٪",
+    usageDetail: "{minutes} از {capMinutes} دقیقه · حدود {gb} از {capGb} گیگ",
     kicked: "میزبان تو رو از اتاق بیرون کرد.",
     openingCam: "در حال باز کردن دوربین…", openingMic: "در حال باز کردن میکروفون…",
     publishFailed: "تصویرت باز شد ولی فرستادنش به بقیه نشد؛ صفحه رو تازه کن.",
@@ -2454,6 +2500,8 @@ var STRINGS = {
     roomFull: "The room is full; maximum {max} people.",
     roomLockedJoin: "The room is locked; the host closed new joins.",
     usageCap: "This month's free usage cap is reached; new calls are not possible right now.",
+    usageTitle: "Usage this month: {percent}%",
+    usageDetail: "{minutes} of {capMinutes} min · ~{gb} of {capGb} GB",
     kicked: "The host removed you from the room.",
     openingCam: "Opening camera…", openingMic: "Opening microphone…",
     publishFailed: "Your video opened but sending it to the others failed; refresh the page.",
@@ -2559,6 +2607,7 @@ function applyLang() {
   if (typeof syncButtons === "function" && document.body.classList.contains("incall")) syncButtons();
   if (typeof syncLobby === "function") syncLobby();
   if (typeof syncE2eeBadge === "function") syncE2eeBadge();
+  if (typeof renderUsage === "function") renderUsage();
   if (typeof renderApproveQueue === "function" && typeof approveQueue !== "undefined")
     renderApproveQueue(approveQueue);
   if (typeof syncAvatar === "function") syncAvatar();
@@ -2643,7 +2692,7 @@ $("codeInput").addEventListener("input", function () {
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
 function cleanName(raw) {
   return String(raw || "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]/g, "")
     .trim().slice(0, 24).trim();
 }
 function syncAvatar() { var n = cleanName($("name").value);
@@ -2662,6 +2711,31 @@ var midOwner = new Map();
 var senders = {};
 var opQueue = Promise.resolve();
 var isHost = false, hostId = null, roomLocked = false;
+var usageInfo = null;
+function fmtNum(n) {
+  try { return Number(n).toLocaleString(lang === "fa" ? "fa-IR" : "en-US",
+    { maximumFractionDigits: 1 }); } catch (e) { return String(n); }
+}
+function renderUsage() {
+  var badge = $("usageBadge");
+  if (!badge) return;
+  var show = !!(isHost && usageInfo && document.body.classList.contains("incall"));
+  badge.hidden = !show;
+  if (!show) return;
+  var u = usageInfo;
+  badge.textContent = "";
+  var title = document.createElement("div"); title.className = "uTitle";
+  title.textContent = t("usageTitle", { percent: fmtNum(u.percent) });
+  var detail = document.createElement("div"); detail.className = "uDetail";
+  detail.textContent = t("usageDetail", { minutes: fmtNum(u.minutes),
+    capMinutes: fmtNum(u.capMinutes), gb: fmtNum(u.estGb), capGb: fmtNum(u.capGb) });
+  var bar = document.createElement("div"); bar.className = "uBar";
+  var fill = document.createElement("div"); fill.className = "uFill";
+  fill.style.width = Math.min(100, Math.max(0, Number(u.percent) || 0)) + "%";
+  bar.appendChild(fill);
+  badge.appendChild(title); badge.appendChild(detail); badge.appendChild(bar);
+  badge.classList.toggle("warn", Number(u.percent) >= 85);
+}
 var presetSettings = { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
 var lobbyPassword = "";
 var roomSettings = { locked: false, maxPeers: 8, chatOn: true, e2ee: false, publicRoom: false, hasPassword: false };
@@ -3313,6 +3387,7 @@ function connectWs(isReconnect) {
         try { sessionStorage.setItem("khras-resume:" + room, msg.resumeToken); } catch (e) {}
       }
       isHost = !!msg.host; hostId = msg.hostId; roomLocked = !!msg.locked;
+      usageInfo = isHost ? (msg.usage || null) : null; renderUsage();
       applyRoomSettings(msg.settings);
       reconnectDelay = 1000;
       msg.peers.forEach(ensurePeer);
@@ -3446,6 +3521,9 @@ function connectWs(isReconnect) {
       if (msg.hostId) {
         hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
       }
+      if (isHost && msg.usage) usageInfo = msg.usage;
+      if (!isHost) usageInfo = null;
+      renderUsage();
       var seen = new Set();
       (msg.peers || []).forEach(function (peer) {
         seen.add(peer.id);
@@ -3485,8 +3563,13 @@ function connectWs(isReconnect) {
       roomLocked = !!msg.locked; roomSettings.locked = roomLocked; syncMore();
     }
     else if (msg.type === "chat-off") { setStatus(t("chatOffMsg")); }
+    else if (msg.type === "usage") {
+      if (isHost && msg.usage) { usageInfo = msg.usage; renderUsage(); }
+    }
     else if (msg.type === "host-changed") {
       hostId = msg.hostId; isHost = hostId === myId; syncMore(); renderPeople();
+      if (!isHost) { usageInfo = null; }
+      renderUsage();
       if (isHost) setStatus(t("youAreHost"));
       else if (msg.name) setStatus(t("hostNow", { name: msg.name }));
       scheduleRotate();

@@ -35,7 +35,7 @@
 
 ### رایگان ماندن
 
-Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ یک سقف مصرف داخلیِ برآوردی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، با فرض تقریباً ۴۵ مگابایت خروجی برای هر دقیقه یعنی حدود ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، ورود تازه را می‌بندد. این سقف اندازه‌گیری واقعی ترافیک کلادفلر نیست؛ مصرف واقعی با کیفیت تصویر، اشتراک صفحه و حالت فقط‌صدا فرق می‌کند، پس سقف ممکن است کمی زودتر یا دیرتر از مصرف واقعی عمل کند.
+Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ یک سقف مصرف داخلیِ برآوردی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، با فرض تقریباً ۴۵ مگابایت خروجی برای هر دقیقه یعنی حدود ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، ورود تازه را می‌بندد. این سقف اندازه‌گیری واقعی ترافیک کلادفلر نیست؛ مصرف واقعی با کیفیت تصویر، اشتراک صفحه و حالت فقط‌صدا فرق می‌کند، پس سقف ممکن است کمی زودتر یا دیرتر از مصرف واقعی عمل کند. مقدار مصرف ماه (دقیقه، برآورد گیگ و درصد سقف) همیشه بالای صفحه فقط برای میزبان نمایش داده می‌شود و هر ۳۰ ثانیه به‌روز می‌شود.
 
 ### راه‌اندازی
 
@@ -158,7 +158,7 @@ Entry is by room link or room code; generated codes are 12 random, hard-to-guess
 
 ### Staying free
 
-The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal, estimated usage cap (~17,000 participant-minutes/month, assuming roughly 45 MB of egress per minute, i.e. about 765 GB) stops new joins before paid territory. The cap is not a measurement of real Cloudflare egress; actual usage varies with video quality, screen sharing and audio-only mode, so it may trip a little early or late relative to real usage.
+The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal, estimated usage cap (~17,000 participant-minutes/month, assuming roughly 45 MB of egress per minute, i.e. about 765 GB) stops new joins before paid territory. The cap is not a measurement of real Cloudflare egress; actual usage varies with video quality, screen sharing and audio-only mode, so it may trip a little early or late relative to real usage. The host always sees the current monthly usage (minutes, estimated GB and percent of the cap) at the top of the room, updated every 30 seconds; other participants do not see it.
 
 ### Setup
 

@@ -425,5 +425,46 @@ check("audio-only disables remote screen video too",
 check("client stores resume token per room in sessionStorage",
   src.includes('sessionStorage.setItem("khras-resume:" + room, msg.resumeToken)'));
 
+// نشان مصرف: فقط میزبان می‌بیند (welcome و sync و انتقال میزبانی)
+{
+  usageMinutesVal = 2040; // ۱۲٪ از سقف، حدود ۹۲ گیگ
+  const h = makeRoom();
+  const host = addSocket(h);
+  await join(h.room, host, { name: "میزبان" });
+  const hw = got(host, "welcome")[0];
+  check("usage in host welcome (minutes/gb/percent)",
+    !!hw.usage && hw.usage.minutes === 2040 && hw.usage.capMinutes === 17000
+    && Math.abs(hw.usage.estGb - 91.8) < 0.01 && hw.usage.capGb === 765
+    && hw.usage.percent === 12);
+  const guest = addSocket(h);
+  await join(h.room, guest, { name: "مهمان" });
+  check("usage hidden from non-host welcome", got(guest, "welcome")[0].usage === null);
+  await send(h.room, guest, { type: "ping" });
+  const gSync = got(guest, "sync").at(-1);
+  check("usage hidden from non-host sync", !!gSync && gSync.usage === null);
+  usageMinutesVal = 2210;
+  await send(h.room, host, { type: "ping" });
+  const hSync = got(host, "sync").at(-1);
+  check("usage updates for host on ping sync",
+    !!hSync && !!hSync.usage && hSync.usage.minutes === 2210);
+  await send(h.room, host, { type: "transfer-host", id: guest.att.id });
+  check("usage sent to new host on transfer",
+    got(guest, "usage").length === 1 && got(guest, "usage")[0].usage.minutes === 2210);
+  check("usage not broadcast to ex-host", got(host, "usage").length === 0);
+  usageMinutesVal = 0;
+  check("client usage badge host-only render",
+    src.includes('id="usageBadge"') && src.includes("isHost && usageInfo"));
+}
+
+// صفحه‌ی سرو‌شده نباید بایت NUL داشته باشد (مرورگر آن را U+FFFD می‌کند و
+// regex نام در کلاینت SyntaxError می‌دهد و کل اسکریپت صفحه می‌میرد)
+{
+  const res = await worker.fetch(new Request("https://x/"), makeEnv(), {});
+  const page = await res.text();
+  check("served page has no NUL byte", !page.includes("\u0000"));
+  check("client cleanName regex keeps \\u escapes in served page",
+    page.includes("[\\u0000-\\u001f"));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
