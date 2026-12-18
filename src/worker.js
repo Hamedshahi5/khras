@@ -1452,6 +1452,7 @@ const PAGE = `<!doctype html>
               display:flex; justify-content:center; pointer-events:none; padding:0 18px;
               opacity:0; transform:translateY(8px); transition:opacity .25s, transform .25s; }
   #toast.show { opacity:1; transform:none; }
+  body.approve-open #toast { bottom:calc(286px + env(safe-area-inset-bottom)); }
   #toast span { background:rgba(16,16,16,.92); border:1px solid #333; border-radius:16px;
               padding:11px 18px; font-size:13.5px; line-height:1.8; text-align:center;
               max-width:520px; box-shadow:0 10px 32px rgba(0,0,0,.6); }
@@ -3330,15 +3331,25 @@ function renderApproveQueue(queue) {
   var had = approveQueue.length;
   approveQueue = queue;
   var card = $("approveCard");
-  if (!queue.length || !isHost) { card.hidden = true; return; }
+  if (!queue.length || !isHost) {
+    card.hidden = true;
+    document.body.classList.remove("approve-open");
+    return;
+  }
   var first = queue[0];
   $("approveWho").textContent = t("approveWho", { name: first.name }) +
     (queue.length > 1 ? t("approveQueue", { n: queue.length }) : "");
   $("approveSub").textContent = t(first.e2eePlain || !first.e2eeCapable
     ? "approveSubPlain" : "approveSub");
   card.hidden = false;
+  document.body.classList.add("approve-open");
+  // پیام تکراری درخواست ورود حذف می‌شود؛ کارت خودش همان پیام است.
+  var toast = $("toast");
+  if (toast.querySelector("span").textContent === t("joinRequestToast")) {
+    toast.classList.remove("show");
+    clearTimeout(toastTimer);
+  }
   if (queue.length > had) {
-    // کارت تأیید خودش پیام است؛ toast روی دکمه‌هایش نمی‌افتد.
     $("status").textContent = t("joinRequestToast");
     try { if (navigator.vibrate) navigator.vibrate(200); } catch (e) {}
     try {
