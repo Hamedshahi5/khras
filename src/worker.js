@@ -1425,6 +1425,7 @@ const PAGE = `<!doctype html>
   .tile:not(.pip):not(.pip-remote):has(.empty:not([style*="none"])) .label {
                  top:calc(50% + 58px); bottom:auto; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
+  .tile.last-row.local .label { left:calc(50% + 30px); max-width:calc(100% - 96px); }
   .tile.last-row:has(.empty:not([style*="none"])) .label { bottom:auto; }
   #grid.spotlight .tile .label { bottom:12px; }
   #grid.spotlight .tile:has(.empty:not([style*="none"])) .label { bottom:auto; }
@@ -1448,14 +1449,16 @@ const PAGE = `<!doctype html>
               display:none; justify-content:center; pointer-events:none; }
   #waiting span { background:rgba(10,10,10,.78); border:1px solid #2a2a2a; border-radius:999px;
               padding:9px 18px; font-size:13.5px; color:#e8e8e8; }
-  #toast { position:fixed; z-index:60; inset-inline:0; bottom:calc(108px + env(safe-area-inset-bottom));
+  #toast { position:fixed; z-index:60; inset-inline:0; bottom:calc(172px + env(safe-area-inset-bottom));
               display:flex; justify-content:center; pointer-events:none; padding:0 18px;
               opacity:0; transform:translateY(8px); transition:opacity .25s, transform .25s; }
   #toast.show { opacity:1; transform:none; }
   body.approve-open #toast { bottom:calc(286px + env(safe-area-inset-bottom)); }
+  body:has(.sheetWrap:not([hidden])) #toast { bottom:auto;
+              top:calc(74px + env(safe-area-inset-top)); }
   #toast span { background:rgba(16,16,16,.92); border:1px solid #333; border-radius:16px;
               padding:11px 18px; font-size:13.5px; line-height:1.8; text-align:center;
-              max-width:520px; box-shadow:0 10px 32px rgba(0,0,0,.6); }
+              max-width:min(520px, calc(100vw - 124px)); box-shadow:0 10px 32px rgba(0,0,0,.6); }
   #controls { display:none; position:fixed; z-index:25; inset-inline:0;
               bottom:calc(16px + env(safe-area-inset-bottom)); margin:0 auto;
               gap:6px; justify-content:center; align-items:center;
@@ -1716,7 +1719,7 @@ const PAGE = `<!doctype html>
     <div class="handle"></div>
     <h3 data-i18n="passwordTitle">🔑 این اتاق رمز داره</h3>
     <p class="hint" id="passwordHint"></p>
-    <input id="passwordInput" type="password" data-i18n-ph="roomPasswordPh"
+    <input id="passwordInput" type="password" data-i18n-ph="passwordPh"
            placeholder="رمز اتاق" maxlength="64" autocomplete="off">
     <div class="actions" style="margin-top:12px">
       <button id="passwordGo" class="amber"><span data-i18n="passwordGo">ورود با رمز</span></button>
@@ -1841,6 +1844,7 @@ var STRINGS = {
     typePublicHint: "عمومی: هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود؛ رمزنگاری همچنان روشن است.",
     e2eePublicBadge: "🔓 عمومی · رمزنگاری سرتاسری روشنه",
     roomPasswordPh: "رمز اتاق (اختیاری؛ خالی یعنی بدون رمز)",
+    passwordPh: "رمز اتاق رو وارد کن",
     passwordTitle: "🔑 این اتاق رمز داره",
     passwordHint: "رمز رو از میزبان بگیر و وارد کن.",
     passwordWrong: "رمز اشتباهه؛ دوباره تلاش کن.",
@@ -1936,6 +1940,7 @@ var STRINGS = {
     typePublicHint: "Public: anyone with the link or code joins directly; encryption stays on.",
     e2eePublicBadge: "🔓 Public · End-to-end encrypted",
     roomPasswordPh: "Room password (optional; empty = none)",
+    passwordPh: "Enter the room password",
     passwordTitle: "🔑 This room has a password",
     passwordHint: "Get the password from the host and enter it.",
     passwordWrong: "Wrong password; try again.",
@@ -2695,16 +2700,19 @@ function renderPeople() {
 }
 function connectWs(isReconnect) {
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(proto + "//" + location.host + "/ws/" + room);
-  ws.onopen = function () {
-    ws.send(JSON.stringify({ type: "join", name: myName, settings: presetSettings,
+  var sock = new WebSocket(proto + "//" + location.host + "/ws/" + room);
+  ws = sock;
+  sock.onopen = function () {
+    if (ws !== sock) { try { sock.close(); } catch (e) {} return; }
+    sock.send(JSON.stringify({ type: "join", name: myName, settings: presetSettings,
       roomPassword: lobbyPassword,
       e2eePub: e2eeIdentity ? e2eeIdentity.pubJwk : null,
       e2eeSig: e2eeIdentity ? e2eeIdentity.sig : null,
       e2eePlain: plainMode || plainConsent,
       e2eeCapable: e2eeSupported }));
   };
-  ws.onmessage = function (ev) {
+  sock.onmessage = function (ev) {
+    if (ws !== sock) return;
     var msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === "welcome") {
@@ -2879,7 +2887,8 @@ function connectWs(isReconnect) {
       setTimeout(function () { location.reload(); }, 2600);
     }
   };
-  ws.onclose = function () {
+  sock.onclose = function () {
+    if (ws !== sock) return; // سوکت قدیمی نباید اتصال تازه را خراب کند
     joinedRoom = false;
     if (!$("passwordSheet").hidden) return; // منتظر رمز کاربر می‌مانیم
     clearInterval(pingTimer);
