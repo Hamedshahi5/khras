@@ -1425,7 +1425,10 @@ const PAGE = `<!doctype html>
   .tile:not(.pip):not(.pip-remote):has(.empty:not([style*="none"])) .label {
                  top:calc(50% + 58px); bottom:auto; }
   .tile.last-row .label { bottom:calc(104px + env(safe-area-inset-bottom)); }
-  .tile.last-row.local .label { left:calc(50% + 30px); max-width:calc(100% - 96px); }
+  /* در گرید، دکمه‌ی چرخش بالای برچسب اسم کاشی خودی می‌نشیند تا اسم وسط و کامل دیده شود */
+  #grid[data-cols="2"] .tile.last-row.local:not(.pip) .flipFab {
+                 bottom:calc(152px + env(safe-area-inset-bottom)); }
+  #grid[data-cols="2"] .tile.last-row.local .label { max-width:calc(100% - 24px); }
   .tile.last-row:has(.empty:not([style*="none"])) .label { bottom:auto; }
   #grid.spotlight .tile .label { bottom:12px; }
   #grid.spotlight .tile:has(.empty:not([style*="none"])) .label { bottom:auto; }
