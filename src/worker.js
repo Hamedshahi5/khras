@@ -874,6 +874,15 @@ const PAGE = `<!doctype html>
   #roomHint .chip.copied { border-color:var(--amber); color:var(--amber); }
   #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px;
              font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; direction:ltr; }
+  #joinByCode { display:flex; gap:9px; }
+  #codeInput { flex:1; min-width:0; padding:12px 16px; font-size:15px; letter-spacing:1px; }
+  #codeInput::placeholder { letter-spacing:0; font-size:14px; }
+  #codeInput.invalid { border-color:var(--red); }
+  #codeJoinBtn { flex:none; padding:12px 18px; font-size:14.5px; font-weight:800;
+             color:var(--amber); background:rgba(58,36,3,.82);
+             border:1px solid rgba(255,184,77,.75); }
+  #codeError { margin:0; text-align:center; color:var(--red); font-size:13.5px; font-weight:700;
+             text-shadow:0 1px 8px rgba(0,0,0,.9); }
   body.incall { overflow:hidden; height:100dvh; }
   body.incall main { padding:0; max-width:none; }
   body.incall header { position:fixed; top:0; inset-inline:0; z-index:20; pointer-events:none;
@@ -1098,6 +1107,11 @@ const PAGE = `<!doctype html>
       <input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name">
       <button class="primary" id="joinBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
       <p id="roomHint"><button type="button" id="lobbySettingsBtn"><span data-i18n="roomSettings">تنظیمات اتاق</span></button></p>
+      <div id="joinByCode">
+        <input id="codeInput" data-i18n-ph="codePh" placeholder="کد اتاق یا لینک دعوت" maxlength="300" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr">
+        <button type="button" id="codeJoinBtn"><span data-i18n="joinByCode">ورود با کد</span></button>
+      </div>
+      <p id="codeError" role="alert" hidden></p>
     </div>
   </section>
   <section id="grid" hidden></section>
@@ -1193,6 +1207,9 @@ var STRINGS = {
     title: "خراس — اتاق تماس گروهی", appName: "خراس", tagline: "اتاق تماس گروهی خودمون",
         namePh: "اسمت", joinBtn: "ورود به تماس", guest: "مهمان", you: "تو",
     roomCode: "کد اتاق", copyCode: "کپی کد اتاق", copied: "کپی شد",
+    joinByCode: "ورود با کد", codePh: "کد اتاق یا لینک دعوت",
+    codeInvalid: "این کد درست نیست؛ کد اتاق رو کامل وارد کن یا لینک دعوت رو بچسبون.",
+    codeSame: "الان توی همین اتاقی.",
     mic: "میکروفون", camera: "دوربین", share: "لینک اتاق", leave: "قطع تماس",
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
     moreShort: "بیشتر", leaveShort: "قطع",
@@ -1248,6 +1265,9 @@ var STRINGS = {
     title: "Khras — group call room", appName: "Khras", tagline: "Our own group call room",
         namePh: "Your name", joinBtn: "Join call", guest: "Guest", you: "you",
     roomCode: "Room code", copyCode: "Copy room code", copied: "Copied",
+    joinByCode: "Join by code", codePh: "Room code or invite link",
+    codeInvalid: "That code is not valid; enter the full room code or paste the invite link.",
+    codeSame: "You are already in this room.",
     mic: "Microphone", camera: "Camera", share: "Room link", leave: "Leave call",
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
     moreShort: "More", leaveShort: "Leave",
@@ -1364,6 +1384,41 @@ $("roomChip").addEventListener("click", function () {
     try { document.execCommand("copy"); done(); } catch (e) {}
     ta.remove();
   }
+});
+/* ورود با کد: کد تنها یا لینک کامل دعوت پذیرفته می‌شود */
+function extractRoomCode(raw) {
+  var text = (raw || "").trim();
+  if (!text) return null;
+  var m = text.match(/[?&]room=([A-Za-z0-9-]{10,32})/);
+  if (m) return m[1];
+  var compact = text.split(" ").join("");
+  if (!/^[A-Za-z0-9-]{10,32}$/.test(compact)) return null;
+  /* کدهای ساخته‌شده با حرف بزرگ‌اند؛ تایپ با حرف کوچک هم همان اتاق است */
+  return /[A-Z]/.test(compact) ? compact : compact.toUpperCase();
+}
+function joinByCode() {
+  var input = $("codeInput"), err = $("codeError");
+  var code = extractRoomCode(input.value);
+  if (!code || code === room) {
+    err.textContent = t(code ? "codeSame" : "codeInvalid");
+    err.hidden = false;
+    input.classList.add("invalid");
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    return;
+  }
+  var n = $("name").value.trim();
+  if (n) { try { localStorage.setItem("tamas-name", n); } catch (e) {} }
+  location.href = location.pathname + "?room=" + encodeURIComponent(code);
+}
+$("codeJoinBtn").addEventListener("click", joinByCode);
+$("codeInput").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") { e.preventDefault(); joinByCode(); }
+});
+$("codeInput").addEventListener("input", function () {
+  $("codeError").hidden = true;
+  $("codeInput").classList.remove("invalid");
+  $("codeInput").removeAttribute("aria-invalid");
 });
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
 function syncAvatar() { var n = $("name").value.trim();
