@@ -82,6 +82,7 @@ node test/sfu.mjs https://<your-worker>.workers.dev
 | اتصال دوباره‌ی خودکار | قطع شدن شبکه، ورود دوباره به همان اتاق |
 | کنترل میزبان | سازنده‌ی اتاق میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
 | PWA | قابل نصب روی گوشی؛ فقط پوسته‌ی برنامه کش می‌شود، نه رسانه و API |
+| رمزنگاری سرتاسری | اتاق خصوصی با تأیید میزبان یا عمومی با ورود مستقیم؛ کلید روی گوشی‌ها می‌ماند و با هر ورود/خروج می‌چرخد؛ رمز اتاق اختیاری |
 
 ### امنیت
 
@@ -91,13 +92,16 @@ node test/sfu.mjs https://<your-worker>.workers.dev
 - توکن ورود ۶ ساعت اعتبار دارد و در هدر `Authorization: Bearer` فرستاده می‌شود؛ اعتبار TURN یک ساعت است.
 - هدرهای امنیتی: CSP، `frame-ancestors 'none'`، `Referrer-Policy: no-referrer`، `nosniff` و Permissions-Policy محدود به خود سایت.
 - چت فقط به‌صورت متن نمایش داده می‌شود (بدون اجرای HTML) و سقف طول و نرخ دارد.
+- **رمزنگاری سرتاسری (E2EE):** در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش نمک‌دارش روی سرور می‌ماند.
+- مرورگری که رمزنگاری را پشتیبانی نکند هشدار روشن می‌گیرد و فقط با انتخاب خودش بدون رمزنگاری وارد می‌شود؛ نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود و هیچ ورود بی‌صدای بدون قفلی وجود ندارد.
+- مرز صادقانه: اسم‌ها، زمان ورود/خروج و IPها برای کلادفلر دیده می‌شوند؛ محتوای صدا، تصویر و چت دیده نمی‌شود. هر شرکت‌کننده می‌تواند از صفحه‌اش فیلم بگیرد. چون صفحه از سرور می‌آید، اعتماد به کد صفحه همان محدودیت همه‌ی E2EEهای تحت وب است؛ کد متن‌باز است تا بررسی شود.
 
 ### وضعیت
 
 - نسخه‌ی SFU ساخته و دیپلوی شده است؛ تست خودکار بالا پاس می‌شود.
 - تست صدا و تصویر با دو گوشی واقعی (وای‌فای و اینترنت موبایل، بدون فیلترشکن) هنوز انجام نشده است.
 - ربات تلگرام برای فرستادن لینک در پوشه‌ی `bot/` آماده است و فقط به توکن BotFather نیاز دارد.
-- قدم‌های بعدی: رمز یا تأیید ورود و کیفیت تطبیقی.
+- رمزنگاری سرتاسری، تأیید میزبان، اتاق عمومی/خصوصی و رمز اتاق ساخته و با تست خودکار و مرورگر هدلس سنجیده شده‌اند؛ اندازه‌گیری روی گوشی واقعی ضعیف و سافاری واقعی هنوز مانده است.
 
 ### الهام و اعتبار
 
@@ -185,6 +189,7 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 | Auto-reconnect | Network drops rejoin the same room |
 | Host controls | The room creator is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
 | PWA | Installable; only the app shell is cached, never media or API |
+| End-to-end encryption | Private room with host approval or public room with direct join; keys stay on phones and rotate on every join/leave; optional room password |
 
 ### Security
 
@@ -194,13 +199,16 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 - Join tokens last 6 hours and travel in the `Authorization: Bearer` header; TURN credentials last 1 hour.
 - Security headers: CSP, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, and a self-only Permissions-Policy.
 - Chat renders as text only (no HTML execution) with length and rate caps.
+- **End-to-end encryption (E2EE):** in an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted hash.
+- A browser without encryption support gets a clear warning and joins unencrypted only by its own explicit choice; the "no end-to-end encryption" badge is visible to everyone and there is no silent unencrypted path.
+- Honest limits: names, join/leave times and IPs are visible to Cloudflare; audio, video and chat content is not. Any participant can record their screen. Because the page comes from the server, trusting the page code is the same limit as every web E2EE; the code is open source so it can be checked.
 
 ### Status
 
 - The SFU version is built and deployed; the automated test above passes.
 - Real two-phone audio/video testing (Wi-Fi and mobile data, no VPN) has not been done yet.
 - The Telegram invite bot is ready in `bot/` and only needs a BotFather token.
-- Next steps: room password or join approval, and adaptive quality.
+- End-to-end encryption, host approval, public/private rooms and room password are built and checked with automated and headless-browser tests; measuring on a real weak phone and real Safari still remains.
 
 ### Inspiration and credit
 
