@@ -6,11 +6,11 @@
 
 [فارسی](#فارسی) · [English](#english)
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SPARKY-CR/khras)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Hamedshahi5/khras)
 
 ## فارسی
 
-> **فورک حامد (نسخه‌ی تأیید تلگرامی):** این نسخه بر پایه‌ی خراس اصلی (MIT) است و این‌ها را اضافه می‌کند:
+> **فورک حامد (نسخه‌ی تأیید تلگرامی):** این نسخه بر پایه‌ی [خراس اصلی](https://github.com/SPARKY-CR/khras) (MIT) است و این‌ها را اضافه می‌کند:
 > - ورود فقط برای افراد تأییدشده در ربات تلگرام؛ مدیر با دکمه‌ی تأیید/رد در ربات دسترسی می‌دهد (`/users`، `/approve <id>`، `/revoke <id>`) و نشست وب ۳۰ روزه است.
 > - مالک ثابت اتاق، بن واقعی با شناسه‌ی تلگرام و رفع بن توسط میزبان، سقف اتمیک ۸ نفر.
 > - سقف مصرف وزن‌دار بر اساس نفرات و ویدیوهای فعال (حدود ۵۴۰ گیگابایت) با هشدار ۸۰٪ و توقف سخت.
@@ -60,7 +60,7 @@ Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با �
 **راه ۲ — اسکریپت خودکار (یک دستور):** خودش SFU app و کلید TURN می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد. فقط یک توکن API کلادفلر با کمترین اجازه‌ها لازم دارد (Workers Scripts: Edit، ‏Cloudflare Realtime: Edit، ‏Account Settings: Read):
 
 ```bash
-git clone https://github.com/SPARKY-CR/khras && cd khras
+git clone https://github.com/Hamedshahi5/khras && cd khras
 ./setup.sh
 ```
 
@@ -125,7 +125,7 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 
 ## English
 
-> **Hamed's fork (Telegram-approved):** based on the original Khras (MIT), adding:
+> **Hamed's fork (Telegram-approved):** based on the [original Khras](https://github.com/SPARKY-CR/khras) (MIT), adding:
 > - Sign-in only for people approved in the Telegram bot; the admin approves/rejects with inline buttons (`/users`, `/approve <id>`, `/revoke <id>`); web sessions last 30 days.
 > - Fixed room owner, real bans by Telegram id with host unban, atomic 8-person cap.
 > - Weighted usage cap based on peers and active video (~540 GB) with an 80% warning and hard stop.
@@ -177,7 +177,7 @@ Three ways, easiest first:
 **Way 2 — automatic script (one command):** creates the SFU app and TURN key, deploys, and prints your ready URL. Needs a Cloudflare API token with least-privilege permissions only (Workers Scripts: Edit, Cloudflare Realtime: Edit, Account Settings: Read):
 
 ```bash
-git clone https://github.com/SPARKY-CR/khras && cd khras
+git clone https://github.com/Hamedshahi5/khras && cd khras
 ./setup.sh
 ```
 
