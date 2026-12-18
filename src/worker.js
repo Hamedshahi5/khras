@@ -3931,7 +3931,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v27";
+const CACHE = "khras-shell-v28";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4485,6 +4485,17 @@ const PAGE = `<!doctype html>
   body.chatonly #chatSheet h3 { display:none; }
   #chatVerifyCode { text-align:center; line-height:2; margin:0 0 8px; overflow-wrap:anywhere; }
   #chatVerifyCode .verifyConfirmBtn { margin-inline-start:8px; border-radius:999px; }
+  .tile.speaking { box-shadow:inset 0 0 0 calc(2px + var(--speak,0)*4px) var(--amber), 0 0 calc(10px + var(--speak,0)*26px) rgba(245,176,65,.55); transition:box-shadow .18s; }
+  button { transition:transform .12s ease; }
+  button:active { transform:scale(.96); }
+  .msg { animation:msgIn .28s cubic-bezier(.2,.9,.3,1.2); }
+  @keyframes msgIn { from { opacity:0; transform:translateY(10px) scale(.97); } }
+  #chatEmpty { font-size:15px; }
+  #chatEmpty::before { content:"💬"; display:block; font-size:44px; margin-bottom:10px; animation:floaty 2.6s ease-in-out infinite; }
+  @keyframes floaty { 50% { transform:translateY(-7px); } }
+  #callTimer { position:fixed; z-index:30; top:calc(14px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:5px 14px; border-radius:999px; background:rgba(10,10,10,.72); border:1px solid rgba(245,176,65,.45); color:var(--amber); font-family:ui-monospace,monospace; font-size:14px; font-weight:700; display:none; }
+  body.incall #callTimer { display:block; }
+  @media (prefers-reduced-motion: reduce) { .msg, #chatEmpty::before { animation:none; } }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -4552,6 +4563,7 @@ const PAGE = `<!doctype html>
 </div></div>
 <div id="waiting"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span></div>
 <div id="usageBadge" hidden role="status"></div>
+<div id="callTimer">00:00</div>
 <div id="toast" role="status"><span></span></div>
 <div id="shareSheet" class="sheetWrap" hidden>
   <div class="backdrop" id="shareBackdrop"></div>
@@ -5314,7 +5326,7 @@ setInterval(function () {
     var sum = 0;
     for (var i = 0; i < a.data.length; i += 4) { var v = (a.data[i] - 128) / 128; sum += v * v; }
     var rms = Math.sqrt(sum / (a.data.length / 4));
-    a.tile.classList.toggle("speaking", rms > 0.045);
+    a.tile.classList.toggle("speaking", rms > 0.045); a.tile.style.setProperty("--speak", Math.min(1, rms*6).toFixed(2));
   });
 }, 220);
 function waitIceGathering() {
@@ -6861,7 +6873,7 @@ function connectWs(isReconnect) {
     }
     else if (msg.type === "banned") { returnToLobby(t("banned")); }
     else if (msg.type === "unauthorized") { returnToLobby("", true); }
-    else if (msg.type === "reaction") { showReaction(msg.from, msg.emoji); }
+    else if (msg.type === "reaction") { showReaction(msg.from, msg.emoji); if (navigator.vibrate) navigator.vibrate(25); }
     else if (msg.type === "hand") {
       var e3 = msg.from === myId ? null : peers.get(msg.from);
       if (e3) { e3.handUp = !!msg.up; setBadges(e3); }
@@ -7997,7 +8009,8 @@ $("nativeShareBtn").onclick = async function () {
   try { await navigator.share({ title: t("appName"), url: roomLink() }); } catch (e) {}
 };
 $("shareBtn").onclick = openShare;
-$("leaveBtn").onclick = function () { leaving = true; location.reload(); };
+var callStartedAt = 0; setInterval(function () { var el = $("callTimer"); if (!el) return; if (document.body.classList.contains("incall")) { if (!callStartedAt) callStartedAt = Date.now(); var sec = Math.floor((Date.now()-callStartedAt)/1000); el.textContent = String(Math.floor(sec/60)).padStart(2,"0") + ":" + String(sec%60).padStart(2,"0"); } else callStartedAt = 0; }, 1000);
+$("leaveBtn").onclick = function () { if (navigator.vibrate) navigator.vibrate(60); leaving = true; location.reload(); };
 /* --- ورود با تأیید تلگرام --- */
 var loginPollTimer = null;
 function showLogin() {
