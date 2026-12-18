@@ -2554,7 +2554,7 @@ export class CallRoom {
     try { type = JSON.parse(raw).type; } catch (e) { /* در inner رد می‌شود */ }
     const KNOWN = ["join", "ping", "chat", "dm", "e2ee-epoch", "e2ee-request",
       "e2ee-ack",
-      "reaction", "hand", "state", "settings", "lock", "transfer-host",
+      "reaction", "hand", "state", "typing", "settings", "lock", "transfer-host",
       "kick", "unban", "set-password"];
     // rate limit درون‌حافظه‌ای per-socket پیش از auth و پیش از صف قفل؛
     // سیل پیام ناشناخته/خراب هم سطل جدا دارد و به auth نمی‌رسد.
@@ -3127,6 +3127,13 @@ export class CallRoom {
       if (!this.patchAttachment(ws, { reactTimes: times })) return;
       this.broadcast({ type: "reaction", from: fresh.id, name: fresh.name,
         emoji: msg.emoji });
+      return;
+    }
+
+    if (msg.type === "typing") {
+      const fresh = this.freshPeer(ws);
+      if (!fresh) return;
+      this.broadcast({ type: "typing", from: fresh.id, name: fresh.name }, fresh.id);
       return;
     }
 
@@ -3931,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v28";
+const CACHE = "khras-shell-v29";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4496,6 +4503,10 @@ const PAGE = `<!doctype html>
   #callTimer { position:fixed; z-index:30; top:calc(14px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:5px 14px; border-radius:999px; background:rgba(10,10,10,.72); border:1px solid rgba(245,176,65,.45); color:var(--amber); font-family:ui-monospace,monospace; font-size:14px; font-weight:700; display:none; }
   body.incall #callTimer { display:block; }
   @media (prefers-reduced-motion: reduce) { .msg, #chatEmpty::before { animation:none; } }
+  #controls { background:rgba(18,18,18,.55); backdrop-filter:blur(14px) saturate(1.4); border-color:rgba(245,176,65,.35); }
+  #controls button { background:rgba(255,255,255,.08); }
+  #typingLine { color:var(--mist); font-size:12.5px; min-height:18px; text-align:center; }
+  .msg { touch-action:pan-y; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -4589,6 +4600,7 @@ const PAGE = `<!doctype html>
     <h3 data-i18n="chat">چت</h3>
     <div id="chatVerifyCode"></div>
     <div id="chatList"><div id="chatEmpty" data-i18n="chatEmpty">هنوز پیامی نیست؛ اولین پیام رو تو بفرست.</div></div>
+    <div id="typingLine"></div>
     <div id="chatTargetRow">
       <label for="chatTarget" data-i18n="chatTo">گیرنده</label>
       <select id="chatTarget" data-i18n-aria="chatTo" aria-label="گیرنده"></select>
@@ -4686,7 +4698,7 @@ var STRINGS = {
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
     moreShort: "بیشتر", leaveShort: "قطع",
     chat: "چت", reactions: "واکنش", more: "بیشتر", raiseHand: "دست",
-    chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", chatPh: "پیامت رو بنویس…", send: "بفرست",
+    chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", typing: "داره می‌نویسه…", chatPh: "پیامت رو بنویس…", send: "بفرست",
     chatRate: "خیلی تند پیام می‌فرستی؛ یه کم صبر کن.",
     chatTo: "گیرنده", chatEveryone: "همه", dmBadge: "🔒 شخصی",
     dmTo: "شما ← {name}", dmFrom: "{name} ← شما",
@@ -4793,7 +4805,7 @@ var STRINGS = {
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
     moreShort: "More", leaveShort: "Leave",
     chat: "Chat", reactions: "Reactions", more: "More", raiseHand: "Hand",
-    chatEmpty: "No messages yet — send the first one.", chatPh: "Type a message…", send: "Send",
+    chatEmpty: "No messages yet — send the first one.", typing: "is typing…", chatPh: "Type a message…", send: "Send",
     chatRate: "You are sending too fast; wait a moment.",
     chatTo: "To", chatEveryone: "Everyone", dmBadge: "🔒 Private",
     dmTo: "You → {name}", dmFrom: "{name} → you",
@@ -5326,7 +5338,7 @@ setInterval(function () {
     var sum = 0;
     for (var i = 0; i < a.data.length; i += 4) { var v = (a.data[i] - 128) / 128; sum += v * v; }
     var rms = Math.sqrt(sum / (a.data.length / 4));
-    a.tile.classList.toggle("speaking", rms > 0.045); a.tile.style.setProperty("--speak", Math.min(1, rms*6).toFixed(2));
+    a.tile.classList.toggle("speaking", rms > 0.045); a.tile.style.setProperty("--speak", Math.min(1, rms*6).toFixed(2)); if (rms > 0.09 && peers.size >= 3 && !a.tile.classList.contains("local")) { var g = $("grid"); g.querySelectorAll(".tile.spot").forEach(function (t2) { if (t2 !== a.tile) t2.classList.remove("spot"); }); if (!a.tile.classList.contains("spot")) { a.tile.classList.add("spot"); layout(); } }
   });
 }, 220);
 function waitIceGathering() {
@@ -6873,7 +6885,8 @@ function connectWs(isReconnect) {
     }
     else if (msg.type === "banned") { returnToLobby(t("banned")); }
     else if (msg.type === "unauthorized") { returnToLobby("", true); }
-    else if (msg.type === "reaction") { showReaction(msg.from, msg.emoji); if (navigator.vibrate) navigator.vibrate(25); }
+    else if (msg.type === "typing") { var tl = $("typingLine"); if (tl) { tl.textContent = (msg.name || "") + " " + t("typing"); clearTimeout(window.__typingT); window.__typingT = setTimeout(function () { tl.textContent = ""; }, 2500); } }
+      else if (msg.type === "reaction") { showReaction(msg.from, msg.emoji); if (navigator.vibrate) navigator.vibrate(25); }
     else if (msg.type === "hand") {
       var e3 = msg.from === myId ? null : peers.get(msg.from);
       if (e3) { e3.handUp = !!msg.up; setBadges(e3); }
@@ -8009,7 +8022,10 @@ $("nativeShareBtn").onclick = async function () {
   try { await navigator.share({ title: t("appName"), url: roomLink() }); } catch (e) {}
 };
 $("shareBtn").onclick = openShare;
-var callStartedAt = 0; setInterval(function () { var el = $("callTimer"); if (!el) return; if (document.body.classList.contains("incall")) { if (!callStartedAt) callStartedAt = Date.now(); var sec = Math.floor((Date.now()-callStartedAt)/1000); el.textContent = String(Math.floor(sec/60)).padStart(2,"0") + ":" + String(sec%60).padStart(2,"0"); } else callStartedAt = 0; }, 1000);
+var __lastTyping = 0; document.addEventListener("input", function (e) { if (e.target && e.target.id === "chatInput" && ws && ws.readyState === 1 && Date.now() - __lastTyping > 2000) { __lastTyping = Date.now(); try { ws.send(JSON.stringify({ type: "typing" })); } catch (err) {} } });
+document.addEventListener("touchstart", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (m) m.__tx = e.touches[0].clientX; }, { passive: true });
+document.addEventListener("touchend", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (!m || m.__tx === undefined) return; var dx = e.changedTouches[0].clientX - m.__tx; if (Math.abs(dx) > 60) { var txt = m.querySelector(".txt"); var inp = $("chatInput"); if (txt && inp && txt.textContent) { inp.value = "«" + txt.textContent.slice(0, 60) + "» "; inp.focus(); } } }, { passive: true });
+var callStartedAt = 0; setInterval(function () { var el = $("callTimer"); if (!el) return; if (document.body.classList.contains("incall")) { if (!callStartedAt) callStartedAt = Date.now(); var sec = Math.floor((Date.now()-callStartedAt)/1000); var q = navigator.onLine ? "🟢" : "🔴"; el.textContent = q + " " + String(Math.floor(sec/60)).padStart(2,"0") + ":" + String(sec%60).padStart(2,"0"); } else callStartedAt = 0; }, 1000);
 $("leaveBtn").onclick = function () { if (navigator.vibrate) navigator.vibrate(60); leaving = true; location.reload(); };
 /* --- ورود با تأیید تلگرام --- */
 var loginPollTimer = null;
