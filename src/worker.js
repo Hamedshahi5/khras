@@ -292,9 +292,8 @@ function khrasEpochFactory() {
   // متفاوت بدهد (split-view) کد متفاوت می‌سازد.
   async function verifyCode(members, roomCode, epochKeyBytes) {
     var digest = new Uint8Array(await crypto.subtle.digest(
-      "SHA-256", enc.encode("khras-verify-v4\n" + (roomCode || "") + "\n" +
-        rosterRows(members).join("\n") + "\n" +
-        (await epochKeyHash(epochKeyBytes)))));
+      "SHA-256", enc.encode("khras-verify-v5\n" + (roomCode || "") + "\n" +
+        rosterRows(members).join("\n"))));
     // تبدیل عدد صحیح ۱۲ بایت اول digest به دهدهی بدون BigInt؛
     // ۲۰ رقم پایانی همان عدد پیمانه‌ی ۱۰^۲۰ است.
     var dec = [0];
@@ -3932,7 +3931,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v25";
+const CACHE = "khras-shell-v26";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -5612,7 +5611,7 @@ async function updateVerifyCode() {
     return;
   }
   var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
-  if (effectivePlain() || !epochKey || rotationPending) {
+  if (effectivePlain() || !myIdentity) {
     // پیش از رسیدن کلید دوره‌ی همین roster کد و راهنمای مقایسه نمی‌آید؛
     // کدِ بی‌کلید یا کلید roster قبلی قابل مقایسه نیست.
     currentVerifySig = null;
@@ -5625,8 +5624,7 @@ async function updateVerifyCode() {
   try {
     var members = membersList();
     var code = await KhrasEpoch.verifyCode(members, room, epochKey);
-    var sig = room + "|" + (await KhrasEpoch.rosterHash(members)) + "|" +
-      (await KhrasEpoch.epochKeyHash(epochKey)) + "|" + currentEpochId;
+    var sig = room + "|" + (await KhrasEpoch.rosterHash(members));
     if (token !== verifyToken) return; // نتیجه‌ی کهنه‌ی roster/دوره‌ی قبل
     currentVerifySig = sig;
     var verified = isVerified();

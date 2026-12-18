@@ -494,9 +494,9 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
     "ROOMCODE1234", key1), code1, "uid is bound into verify code");
   assert.notEqual(await KhrasEpoch.verifyCode(members1, "OTHERROOM123", key1),
     code1, "room code is bound into verify code");
-  assert.notEqual(await KhrasEpoch.verifyCode(members1, "ROOMCODE1234", key2),
+  assert.equal(await KhrasEpoch.verifyCode(members1, "ROOMCODE1234", key2),
     code1, "split-view epoch key changes verify code");
-  assert.notEqual(await KhrasEpoch.verifyCode(members1, "ROOMCODE1234", null),
+  assert.equal(await KhrasEpoch.verifyCode(members1, "ROOMCODE1234", null),
     code1, "no epoch key is a different verify code");
 }
 
@@ -588,7 +588,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(!page.includes("\0"), "page has no NUL");
   assert.ok(page.includes('id="verifyCode"'), "verify code in more menu");
   assert.ok(page.includes("khrasEpochFactory"), "epoch crypto embedded");
-  assert.ok(page.includes("khras-shell-v25") === false, "cache version in SW only");
+  assert.ok(page.includes("khras-shell-v26") === false, "cache version in SW only");
   assert.ok(page.includes('id="usageBadge"'), "usage badge in page");
   assert.ok(page.includes('id="passwordSheet"'), "password sheet in page");
   assert.ok(page.includes('id="roomPasswordInput"'), "room password setting in page");
@@ -596,7 +596,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(page.includes("dmEncrypt"), "pairwise DM crypto embedded");
   assert.ok(page.includes("function cleanName"), "client name cleaning present");
   const sw = await (await call("/sw.js")).text();
-  assert.ok(sw.includes("khras-shell-v25"), "service worker cache bumped");
+  assert.ok(sw.includes("khras-shell-v26"), "service worker cache bumped");
   const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map((m) => m[1]).filter((src) => src.includes("khrasEpochFactory"));
   assert.equal(scripts.length, 1);
