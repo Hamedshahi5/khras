@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v35";
+const CACHE = "khras-shell-v36";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -7583,7 +7583,22 @@ function addChat(msg, isHistory, historySeen) {
   list.appendChild(div);
   list.scrollTop = list.scrollHeight;
   decryptChat(msg).then(function (plain) {
-    if (plain !== null && plain.indexOf("VOICE:data:audio") === 0) { var au = document.createElement("audio"); au.controls = true; au.src = plain.slice(6); txt.textContent = ""; txt.appendChild(au); } else if (plain !== null) txt.textContent = plain;
+    if (plain !== null && plain.indexOf("VOICECHUNK:") === 0) {
+        var parts = plain.split(":");
+        var vkey = parts[3], vi = +parts[1], vn = +parts[2];
+        window.__voiceParts = window.__voiceParts || {};
+        var store = window.__voiceParts[vkey] = window.__voiceParts[vkey] || { n: vn, got: {}, txt: txt };
+        store.got[vi] = parts.slice(4).join(":");
+        txt.textContent = "🎙️ …";
+        if (Object.keys(store.got).length === vn) {
+          var full = "";
+          for (var k = 0; k < vn; k++) full += store.got[k];
+          var au2 = document.createElement("audio"); au2.controls = true; au2.src = full;
+          store.txt.textContent = ""; store.txt.appendChild(au2);
+          delete window.__voiceParts[vkey];
+        }
+      }
+      else if (plain !== null && plain.indexOf("VOICE:data:audio") === 0) { var au = document.createElement("audio"); au.controls = true; au.src = plain.slice(6); txt.textContent = ""; txt.appendChild(au); } else if (plain !== null) txt.textContent = plain;
     else {
       // بسته‌ی خراب شناسه را نمی‌سوزاند؛ پیام سالم هم‌شناسه بعداً می‌آید.
       if (seenKey && (msg.dm || epochKeyFor(msg.epoch || 0)))
@@ -7707,16 +7722,24 @@ $("voiceBtn").onclick = async function () {
       var dataUrl = await new Promise(function (res) {
         var r = new FileReader(); r.onload = function () { res(r.result); }; r.readAsDataURL(blob);
       });
-      var mid = newMsgId(), payload = "VOICE:" + dataUrl;
-      if (effectivePlain()) {
-        ws.send(JSON.stringify({ type: "chat", text: payload, mid: mid, voice: true }));
-        return;
-      }
+      var vkey = newMsgId();
+      var chunkSize = 900;
+      var total = Math.ceil(dataUrl.length / chunkSize);
       var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
-      if (!epochKey) { setStatus(t("chatNoKey")); return; }
-      var sealed = await KhrasEpoch.chatEncrypt(epochKey, currentEpochId, myId, payload, mid);
-      ws.send(JSON.stringify({ type: "chat", mid: mid, voice: true,
-        epoch: sealed.epoch, iv: sealed.iv, ct: sealed.ct }));
+      if (!effectivePlain() && !epochKey) { setStatus(t("chatNoKey")); return; }
+      for (var i = 0; i < total; i++) {
+        var mid = newMsgId();
+        var payload = "VOICECHUNK:" + i + ":" + total + ":" + vkey + ":" +
+          dataUrl.slice(i * chunkSize, (i + 1) * chunkSize);
+        if (effectivePlain()) {
+          ws.send(JSON.stringify({ type: "chat", text: payload, mid: mid, voice: true }));
+        } else {
+          var sealed = await KhrasEpoch.chatEncrypt(epochKey, currentEpochId, myId, payload, mid);
+          ws.send(JSON.stringify({ type: "chat", mid: mid, voice: true,
+            epoch: sealed.epoch, iv: sealed.iv, ct: sealed.ct }));
+        }
+        await new Promise(function (r) { setTimeout(r, 60); });
+      }
     };
     voiceRec.start();
     $("voiceBtn").classList.add("recording");
