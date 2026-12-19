@@ -18,6 +18,7 @@
 > - رمزنگاری سرتاسری انتخابی صدا و تصویر با همان کلید اتاق؛ اگر مرورگر پشتیبانی نکند یا کلید نباشد، صادقانه «حالت عادی» نشان داده می‌شود و کنار اسم افراد رمزنگاری‌شده 🔐 می‌آید.
 > - تب‌های «تماس | چت» بالای صفحه: ورود مستقیم به چت اتاق بدون تماس و بدون دوربین/میکروفون، با پیام سیستمی «فلانی به چت پیوست/رفت»؛ کاربر چت‌تنها یک جای از سقف ۸ نفر را می‌گیرد و مصرف SFU ندارد.
 > - کادر ورود کد اتاق دیگر، منوی کشویی ☰ زیر لوگو (میکروفون، دوربین، رمزنگاری، تنظیمات اتاق)، عکس پروفایل تلگرام در لابی، و آزادشدن دوربین/میکروفون هنگام بستن صفحه.
+> - پیام خصوصی دونفره و پیام صوتی رمزنگاری‌شده داخل چت، نشان تایپ، پاسخ با سوایپ و اسکین نقطه‌ای پخش ویس.
 > - حالت بدون توکن ربات: اگر `BOT_TOKEN` تنظیم نشده باشد، Worker توکن را نگه نمی‌دارد و در هر آپدیت تلگرام فقط یک پیام (مهم‌ترین پیام) از طریق پاسخ وبهوک فرستاده می‌شود.
 >
 > **راه‌اندازی ربات:** در BotFather یک ربات بسازید، `BOT_USERNAME` و `ADMIN_TELEGRAM_ID` (شناسه‌ی عددی تلگرام مدیر) و `APP_URL` را در `wrangler.toml` بگذارید، secretهای `AUTH_SECRET` و `WEBHOOK_SECRET` را با `wrangler secret put` ثبت کنید (`BOT_TOKEN` اختیاری است؛ بدون آن حالت بدون توکن فعال می‌شود)، بعد وبهوک را ست کنید:
@@ -133,6 +134,7 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 > - Optional end-to-end audio/video encryption using the same room key; if the browser lacks support or the key is missing, the UI honestly shows normal mode, and encrypted participants get a 🔐 badge.
 > - Call | Chat tabs: join the room chat directly without a call and without camera/mic, with "joined/left the chat" system lines; a chat-only user takes one of the 8 room slots and uses no SFU egress.
 > - Room-code entry, a ☰ drawer under the logo (mic, camera, encryption, room settings), Telegram profile photo in the lobby, and camera/mic release when the page closes.
+> - Pairwise private messages and encrypted voice messages in chat, typing indicator, swipe-to-reply, and a minimal dot voice-player skin.
 > - Tokenless bot mode: with no `BOT_TOKEN` set, the Worker never stores the bot token and each Telegram update delivers only one message (the most important one) via the webhook response.
 >
 > **Bot setup:** create a bot in BotFather, set `BOT_USERNAME`, `ADMIN_TELEGRAM_ID` (the admin's numeric Telegram id) and `APP_URL` in `wrangler.toml`, store `AUTH_SECRET` and `WEBHOOK_SECRET` with `wrangler secret put` (`BOT_TOKEN` is optional; without it, tokenless mode is used), then set the webhook:
