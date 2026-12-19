@@ -588,7 +588,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(!page.includes("\0"), "page has no NUL");
   assert.ok(page.includes('id="verifyCode"'), "verify code in more menu");
   assert.ok(page.includes("khrasEpochFactory"), "epoch crypto embedded");
-  assert.ok(page.includes("khras-shell-v43") === false, "cache version in SW only");
+  assert.ok(page.includes("khras-shell-v44") === false, "cache version in SW only");
   assert.ok(page.includes('id="usageBadge"'), "usage badge in page");
   assert.ok(page.includes('id="passwordSheet"'), "password sheet in page");
   assert.ok(page.includes('id="roomPasswordInput"'), "room password setting in page");
@@ -596,7 +596,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(page.includes("dmEncrypt"), "pairwise DM crypto embedded");
   assert.ok(page.includes("function cleanName"), "client name cleaning present");
   const sw = await (await call("/sw.js")).text();
-  assert.ok(sw.includes("khras-shell-v43"), "service worker cache bumped");
+  assert.ok(sw.includes("khras-shell-v44"), "service worker cache bumped");
   const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map((m) => m[1]).filter((src) => src.includes("khrasEpochFactory"));
   assert.equal(scripts.length, 1);
@@ -1838,7 +1838,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
     assert.equal(cappedIce.status, 429, "usage cap checked for ICE/TURN");
     assert.equal((await cappedIce.json()).error, "usage-cap");
   } finally { usageDo.ctx._store.set(monthKey, prevUnits); }
-  iceOwner.pair.server.att.iceCount = 6;
+  iceOwner.pair.server.att.iceTimes = Array(6).fill(Date.now());
   const perUidIce = await call("/api/ice", { method: "POST",
     headers: { "Content-Type": "application/json", Cookie: adminPoll.cookie,
       Authorization: "Bearer " + iceWelcome.token },
@@ -2128,6 +2128,42 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
       "usageBadge", "chatTarget", "passwordInput"]) {
     assert.ok(page.includes('id="' + id + '"'), "button/control present: " + id);
   }
+}
+
+// 44) stability+UX bundle: sec headers, chat dedup, maxPeers clamp,
+//     old usage months pruned, invite/lock/copy/Enter markers
+{
+  const pageRes = await call("/?room=STABROOM1234");
+  assert.equal(pageRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+  assert.equal(pageRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+  assert.ok((pageRes.headers.get("Strict-Transport-Security") || "").includes("max-age="));
+  const page = await pageRes.text();
+  for (const marker of ["waitingInviteBtn", "lockIconSvg", "setLockIcon",
+      "waitingInviteBtn\").onclick = openShare"]) {
+    assert.ok(page.includes(marker), "stability UX marker: " + marker);
+  }
+  const roomStab = "STABROOM1234";
+  const stabOwner = await joinRoom(adminPoll.cookie, roomStab);
+  await stabOwner.send({ type: "join", name: "Admin", pub: fakePub, plain: false });
+  const stabGuest = await joinRoom(guestPoll.cookie, roomStab);
+  await stabGuest.send({ type: "join", name: "Guest", pub: fakePub, plain: false });
+  // duplicate chat (same sender+mid) relayed/stored once
+  await stabOwner.send({ type: "chat", epoch: 1, iv, ct, mid: "mid-dedup-001" });
+  await stabOwner.send({ type: "chat", epoch: 1, iv, ct, mid: "mid-dedup-001" });
+  const dedupChats = stabGuest.pair.server.sent.filter(
+    (m) => m.type === "chat" && m.mid === "mid-dedup-001");
+  assert.equal(dedupChats.length, 1, "server chat dedup by sender+mid");
+  // maxPeers cannot drop below present count (2 present)
+  await stabOwner.send({ type: "settings", settings: { maxPeers: 2, locked: false, chatOn: true } });
+  const stabSettings = [...stabOwner.pair.server.sent].reverse()
+    .find((m) => m.type === "room-settings");
+  assert.ok(stabSettings && stabSettings.settings.maxPeers >= 2,
+    "maxPeers clamped to present count");
+  // old usage months pruned, current kept
+  const usageDo2 = dos.get("__usage__");
+  usageDo2.ctx._store.set("usage2:2020-01", 5);
+  await usageDo2.pruneOldUsageMonths();
+  assert.ok(!usageDo2.ctx._store.has("usage2:2020-01"), "old usage month pruned");
 }
 
 console.log("ALL FORK LOCAL TESTS PASSED");
