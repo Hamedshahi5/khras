@@ -27,6 +27,8 @@
 
 اتاق تماس صوتی و تصویری گروهیِ خودمان روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. رابط کاربری فارسی و انگلیسی دارد.
 
+این پروژه صفر تا صد با هوش مصنوعی ساخته شده است: طراحی، کد، تست و مستندات.
+
 ### چرا؟
 
 سرویس‌های تماس موجودند، اما بعضی جاها فیلترند و تماسشان فیلترشکن می‌خواهد. تماس روی Cloudflare برگزار می‌شود که فیلتر نیست؛ پس برای ورود به تماس فیلترشکن لازم نیست. جزئیات و دلیل‌ها در [سند معماری](ARCHITECTURE.md) است.
@@ -41,11 +43,11 @@
 | Cloudflare Realtime SFU | مرکز تماس؛ هر گوشی صدا و تصویرش را یک بار می‌فرستد و SFU برای بقیه پخش می‌کند |
 | Cloudflare Realtime TURN | راه پشتیبان برای شبکه‌هایی که اتصال مستقیم را نمی‌گذارند؛ اعتبار کوتاه‌عمر از طرف Worker صادر می‌شود |
 
-ورود فقط با لینک اتاق است؛ کد اتاق تصادفی و حدس‌نزدنی ساخته می‌شود. هر نفر بعد از ورود یک توکن کوتاه‌عمر می‌گیرد و فراخوانی‌های API فقط با همان توکن پذیرفته می‌شوند.
+ورود با لینک یا کد اتاق است؛ کد ساخته‌شده ۱۲ حرف تصادفی و حدس‌نزدنی است. در اتاق عمومی کد مثل دعوت‌نامه است (هرکس آن را داشته باشد مستقیم وارد می‌شود)؛ اتاق خصوصی تأیید میزبان می‌خواهد و رمز اتاق هم می‌تواند رویش باشد. هر نفر بعد از ورود یک توکن کوتاه‌عمر می‌گیرد و فراخوانی‌های API فقط با همان توکن پذیرفته می‌شوند.
 
 ### رایگان ماندن
 
-Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ سقف مصرف داخلی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، تقریباً ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، اتاق تازه را می‌بندد.
+Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با هم ماهی ۱۰۰۰ گیگابایت ترافیک خروجی رایگان دارند (برای تماس ۵ نفره‌ی باکیفیت حدود ۱۰۰ ساعت در ماه) و بعد از آن هزینه دارد؛ یک سقف مصرف داخلیِ برآوردی (حدود ۱۷٬۰۰۰ دقیقه‌ی شرکت‌کننده در ماه، با فرض تقریباً ۴۵ مگابایت خروجی برای هر دقیقه یعنی حدود ۷۶۵ گیگابایت) پیش از رسیدن به قسمت پولی، ورود تازه را می‌بندد. این سقف اندازه‌گیری واقعی ترافیک کلادفلر نیست؛ مصرف واقعی با کیفیت تصویر، اشتراک صفحه و حالت فقط‌صدا فرق می‌کند، پس سقف ممکن است کمی زودتر یا دیرتر از مصرف واقعی عمل کند. این ۱۰۰۰ گیگابایت سهمیه‌ی مشترک کل حساب است: هر SFU app یا کلید TURN دیگری روی همان حساب هم از همین سهمیه می‌خورد و خراس مصرف آن‌ها را نمی‌بیند. سقف داخلی هم تضمین قطعیِ صورتحساب صفر نیست؛ برآورد است و هنگام ورود بررسی می‌شود، پس اگر برآورد دیر عمل کند، تماس‌های در حال انجام از سقف رد شوند، یا مصرف دیگری روی حساب سهمیه را خورده باشد، امکان هزینه هست. برای اطمینان، هشدار صورتحساب (billing alert) کلادفلر را روشن کنید و مصرف را در داشبورد زیر نظر بگیرید. مقدار مصرف ماه (دقیقه، برآورد گیگ و درصد سقف) همیشه بالای صفحه فقط برای میزبان نمایش داده می‌شود و هر ۳۰ ثانیه به‌روز می‌شود؛ میزبان می‌تواند نشان مصرف را پنهان کند و از منوی «بیشتر» برگرداند و این انتخاب روی گوشی خودش ذخیره می‌شود. عدد نمایش‌داده‌شده برآوردی از دقیقه‌های شرکت‌کننده است، نه بایت‌های دقیق صورت‌حساب کلادفلر؛ آمار دقیق مصرف SFU از راه API عمومی در دسترس نیست.
 
 ### راه‌اندازی
 
@@ -58,7 +60,9 @@ Worker و Durable Object روی پلن رایگان‌اند. SFU و TURN با �
 | `SFU_APP_ID` و `SFU_APP_SECRET` | داشبورد Cloudflare ← بخش **Realtime** ← ساخت SFU app؛ شناسه و کلید محرمانه همان‌جا نشان داده می‌شود (کلید فقط یک بار دیده می‌شود) |
 | `TURN_KEY_ID` و `TURN_KEY_SECRET` (اختیاری ولی پیشنهادی) | همان بخش **Realtime** ← ساخت TURN key |
 
-**راه ۲ — اسکریپت خودکار (یک دستور):** خودش SFU app و کلید TURN می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد. فقط یک توکن API کلادفلر با کمترین اجازه‌ها لازم دارد (Workers Scripts: Edit، ‏Cloudflare Realtime: Edit، ‏Account Settings: Read):
+توجه: دکمه‌ی دیپلوی فقط خود خراس را راه می‌اندازد؛ ربات تلگرام جزو آن نیست و جداگانه از پوشه‌ی `bot/` دیپلوی می‌شود (راهنما در `bot/README.md`).
+
+**راه ۲ — اسکریپت خودکار (یک دستور):** خودش SFU app و کلید TURN می‌سازد، دیپلوی می‌کند و لینک آماده را نشان می‌دهد. فقط یک توکن API کلادفلر با کمترین اجازه‌ها لازم دارد (Workers Scripts: Edit، Cloudflare Realtime: Edit، Account Settings: Read)؛ توکن را فقط برای همان یک حساب و با کوتاه‌ترین تاریخ انقضای ممکن بسازید و بعد از تمام‌شدن نصب در داشبورد حذفش کنید (برای کارکردن خراس لازم نیست). اسکریپت توکن را با ورودی مخفی می‌خواهد؛ آن را در متغیر محیطی یا خط فرمان نگذارید:
 
 ```bash
 git clone https://github.com/Hamedshahi5/khras && cd khras
@@ -67,21 +71,38 @@ git clone https://github.com/Hamedshahi5/khras && cd khras
 
 **راه ۳ — دستی:** کلیدها را فقط به‌صورت secret بگذارید، هرگز داخل کد یا فایل کانفیگ:
 
+چون `SFU_APP_ID` و `SFU_APP_SECRET` در `wrangler.toml` اجباری اعلام شده‌اند، دیپلوی اول باید secretها را همراهش ببرد. فایل موقت را با `mktemp` بسازید، پیش از نوشتن هر مقداری `chmod 600` کنید و مقدارها را با ورودی مخفی (`read -rs`) بگیرید تا نه در تاریخچه‌ی شل بمانند، نه در آرگومان هیچ دستوری دیده شوند. secret را هرگز با heredoc ننویسید:
+
 ```bash
-wrangler secret put SFU_APP_ID
-wrangler secret put SFU_APP_SECRET
-wrangler secret put TURN_KEY_ID       # اختیاری
-wrangler secret put TURN_KEY_SECRET   # اختیاری
-wrangler deploy
+f=$(mktemp)
+chmod 600 "$f"
+read -r  SFU_APP_ID
+read -rs SFU_APP_SECRET; echo
+read -r  TURN_KEY_ID        # اختیاری؛ خالی بگذارید اگر ندارید
+read -rs TURN_KEY_SECRET; echo
+printf 'SFU_APP_ID=%s\nSFU_APP_SECRET=%s\n' "$SFU_APP_ID" "$SFU_APP_SECRET" > "$f"
+[ -n "$TURN_KEY_ID" ] && printf 'TURN_KEY_ID=%s\n' "$TURN_KEY_ID" >> "$f"
+[ -n "$TURN_KEY_SECRET" ] && printf 'TURN_KEY_SECRET=%s\n' "$TURN_KEY_SECRET" >> "$f"
+unset SFU_APP_ID SFU_APP_SECRET TURN_KEY_ID TURN_KEY_SECRET
+npx wrangler deploy --secrets-file "$f"
+rm -f "$f"
 ```
+
+بعد از دیپلوی اول، عوض‌کردن هر secret با `npx wrangler secret put <NAME>` انجام می‌شود (مقدار را با ورودی مخفی می‌خواهد).
 
 ### تست
 
 ```bash
-node test/sfu.mjs https://<your-worker>.workers.dev
+node test/bot.mjs        # ربات تلگرام با API جعلی؛ بدون شبکه
+node test/e2ee.mjs       # واحد رمزنگاری سرتاسری: فریم، چت، چرخش کلید، دستکاری
+node test/password.mjs   # امنیت رمز اتاق: PBKDF2 و سقف تلاش (بخش زنده با دادن نشانی ورکر)
+node test/audit.mjs      # رگرسیون ممیزی: ورود، تأیید، اخراج، محدودیت نرخ (آفلاین)
+./setup.sh --self-test   # تست آفلاین اسکریپت نصب
+node test/sfu.mjs https://<your-worker>.workers.dev            # زنده: صفحه، حضور، API و session واقعی SFU
+node test/host-settings.mjs https://<your-worker>.workers.dev  # زنده: قوانین میزبان و تنظیمات اتاق
 ```
 
-تست، صفحه، ورود دو کلاینت به اتاق، احراز هویت API، گرفتن ICE (شامل TURN) و ساخت session واقعی روی SFU را بررسی می‌کند. صدا و تصویر واقعی فقط با گوشی واقعی قابل تست است.
+تست‌های زنده صفحه، ورود دو کلاینت به اتاق، احراز هویت API، گرفتن ICE (و TURN فقط اگر روی آن ورکر تنظیم شده باشد)، ساخت session واقعی روی SFU و قوانین میزبان را بررسی می‌کنند و با هر شکست خروجی غیرصفر می‌دهند. صدا و تصویر واقعی فقط با گوشی واقعی قابل تست است.
 
 ### امکانات
 
@@ -95,24 +116,29 @@ node test/sfu.mjs https://<your-worker>.workers.dev
 | فقط صدا (کم‌مصرف) | تصویر نه فرستاده می‌شود نه گرفته |
 | چرخوندن دوربین | جلو/پشت بدون قطع تماس |
 | اتصال دوباره‌ی خودکار | قطع شدن شبکه، ورود دوباره به همان اتاق |
-| کنترل میزبان | سازنده‌ی اتاق میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
+| کنترل میزبان | اولین نفری که وارد اتاق شود میزبان است: تنظیمات پیش از ورود (قفل، حداکثر نفرات، چت)، قفل و بیرون کردن و واگذاری میزبانی؛ غیرمیزبان کنترل‌ها را نمی‌بیند و اگر میزبان بدون واگذاری برود، قدیمی‌ترین عضو میزبان می‌شود |
 | PWA | قابل نصب روی گوشی؛ فقط پوسته‌ی برنامه کش می‌شود، نه رسانه و API |
+| رمزنگاری سرتاسری (پیش‌فرض روشن) | دکمه‌اش جلوی چشم در لابی است و میزبان وسط تماس هم از نشان بالای اتاق عوضش می‌کند؛ اتاق خصوصی با تأیید میزبان یا عمومی با ورود مستقیم؛ کلید روی گوشی‌ها می‌ماند و با هر ورود/خروج می‌چرخد؛ رمز اتاق اختیاری |
+| ورود با کد و چیدمان‌ها | ورود با لینک، کد اتاق یا کیو‌آر؛ چیدمان از ۱ تا ۸ نفر (تصویر شناور، شبکه و حالت برجسته برای اشتراک صفحه) |
 
 ### امنیت
 
 - session هر نفر به خودش و اتاقش قفل است؛ انتشار فقط روی session خودت و اشتراک فقط روی trackهای اعلام‌شده‌ی همان اتاق ممکن است. نام trackها را سرور می‌سازد.
-- کد اتاق فقط ساخته‌شده و حداقل ۱۰ حرفی پذیرفته می‌شود؛ اتاق خالی بعد از مدتی منقضی می‌شود.
-- سقف مصرف داخلی ماهانه پیش از رسیدن به ترافیک پولی، ورود تازه را می‌بندد؛ محدودیت نرخ ورود و API بر اساس IP و اتاق.
-- توکن ورود ۶ ساعت اعتبار دارد و در هدر `Authorization: Bearer` فرستاده می‌شود؛ اعتبار TURN یک ساعت است.
+- کد اتاق با قالب ۱۰ تا ۳۲ نویسه (`A-Za-z0-9-`) پذیرفته می‌شود؛ کد ساخته‌شده‌ی خود خراس ۱۲ حرف تصادفی است و همان پیشنهاد می‌شود، چون کد دست‌سازِ قابل‌حدس (مثل اسم یا تاریخ) را هرکس می‌تواند امتحان کند. اتاق خالی بعد از مدتی منقضی می‌شود، ولی خود کد بعداً دوباره قابل استفاده است و لینک برای همیشه باطل نمی‌شود.
+- سقف مصرف داخلی ماهانه برآوردی است و برای بستن ورود تازه پیش از ترافیک پولی طراحی شده، اما تضمین قطعیِ صورتحساب صفر نیست (بخش «رایگان ماندن»)؛ محدودیت نرخ ورود و API بر اساس IP و اتاق.
+- توکن ورود ۶ ساعت اعتبار دارد، در هدر `Authorization: Bearer` فرستاده می‌شود و تا وقتی در تماس حاضرید با ping دوره‌ای تمدید می‌شود (تماس طولانی وسط راه نمی‌افتد)؛ اعتبار TURN یک ساعت است و هنگام بازسازی اتصال تازه گرفته می‌شود.
 - هدرهای امنیتی: CSP، `frame-ancestors 'none'`، `Referrer-Policy: no-referrer`، `nosniff` و Permissions-Policy محدود به خود سایت.
 - چت فقط به‌صورت متن نمایش داده می‌شود (بدون اجرای HTML) و سقف طول و نرخ دارد.
+- **رمزنگاری سرتاسری (E2EE) پیش‌فرض روشن است؛** دکمه‌اش جلوی چشم در لابی است و میزبان وسط تماس هم از نشان بالای اتاق روشن/خاموشش می‌کند (بقیه فقط وضعیت را می‌بینند). در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۲۰۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود. هر دستگاه یک هویت امضای پایدار دارد: درخواست ورود و توزیع کلید اتاق امضا می‌شوند، اثر انگشت هویت روی کارت تأیید میزبان دیده می‌شود و بعد از تأیید، هویت و کلید هر عضو پین می‌شوند؛ عوض‌شدن هرکدام تأیید تازه می‌خواهد. MLS (RFC 9420) بررسی و اسپایک شد، ولی کتابخانه‌ی مرورگری آماده‌اش (ts-mls) ممیزی امنیتی نشده است، پس تا ممیزی مستقل پیش‌فرض نمی‌شود؛ جزئیات در MLS-RESEARCH.md.
+- مرورگری که رمزنگاری را پشتیبانی نکند هشدار روشن می‌گیرد و فقط با انتخاب خودش بدون رمزنگاری وارد می‌شود؛ نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود و هیچ ورود بی‌صدای بدون قفلی وجود ندارد.
+- مرز صادقانه: اسم‌ها، زمان ورود/خروج و IPها برای کلادفلر دیده می‌شوند. محتوای صدا، تصویر و چت فقط در اتاق رمزنگاری‌شده از کلادفلر پنهان است؛ وقتی میزبان E2EE را خاموش کند، کلادفلر وسط مسیر است و از نظر فنی به محتوای صدا، تصویر و چت دسترسی دارد و متن چت روی سرور خوانا می‌ماند. هر شرکت‌کننده می‌تواند از صفحه‌اش فیلم بگیرد. چون صفحه از سرور می‌آید، اعتماد به کد صفحه همان محدودیت همه‌ی E2EEهای تحت وب است؛ کد متن‌باز است تا بررسی شود.
 
 ### وضعیت
 
 - نسخه‌ی SFU ساخته و دیپلوی شده است؛ تست خودکار بالا پاس می‌شود.
 - تست صدا و تصویر با دو گوشی واقعی (وای‌فای و اینترنت موبایل، بدون فیلترشکن) هنوز انجام نشده است.
-- ربات تلگرام برای فرستادن لینک در پوشه‌ی `bot/` آماده است و فقط به توکن BotFather نیاز دارد.
-- قدم‌های بعدی: رمز یا تأیید ورود و کیفیت تطبیقی.
+- ربات تلگرام برای فرستادن لینک در پوشه‌ی `bot/` آماده است؛ یک Worker جداست (`bot/wrangler.toml`) و به توکن BotFather، نشانی خراس و `WEBHOOK_SECRET` اجباری نیاز دارد (راه‌اندازی در `bot/README.md`). اتاقی که ربات می‌سازد پیش‌فرض E2EE دارد و خصوصی است و اولین واردشونده میزبان و صاحب تنظیمات است؛ ربات همین را در پیامش می‌گوید.
+- رمزنگاری سرتاسری، تأیید میزبان، اتاق عمومی/خصوصی و رمز اتاق ساخته و با تست خودکار و مرورگر هدلس سنجیده شده‌اند؛ اندازه‌گیری روی گوشی واقعی ضعیف و سافاری واقعی هنوز مانده است.
 
 ### الهام و اعتبار
 
@@ -126,24 +152,11 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 
 ## English
 
-> **Hamed's fork (Telegram-approved):** based on the [original Khras](https://github.com/SPARKY-CR/khras) (MIT), adding:
-> - Sign-in only for people approved in the Telegram bot; the admin approves/rejects with inline buttons (`/users`, `/approve <id>`, `/revoke <id>`); web sessions last 30 days.
-> - Fixed room owner, real bans by Telegram id with host unban, atomic 8-person cap.
-> - Weighted usage cap based on peers and active video (~540 GB) with an 80% warning and hard stop.
-> - Epoch-based end-to-end encrypted chat and media: each epoch key is exchanged between browsers via ECDH and never reaches the server; the room code alone is enough to join, and the key rotates on every join/leave. Normal (unencrypted) mode is explicit opt-in, badged ⚠️ for everyone.
-> - Optional end-to-end audio/video encryption using the same room key; if the browser lacks support or the key is missing, the UI honestly shows normal mode, and encrypted participants get a 🔐 badge.
-> - Call | Chat tabs: join the room chat directly without a call and without camera/mic, with "joined/left the chat" system lines; a chat-only user takes one of the 8 room slots and uses no SFU egress.
-> - Room-code entry, a ☰ drawer under the logo (mic, camera, encryption, room settings), Telegram profile photo in the lobby, and camera/mic release when the page closes.
-> - Pairwise private messages and encrypted voice messages in chat, typing indicator, swipe-to-reply, and a minimal dot voice-player skin.
-> - Tokenless bot mode: with no `BOT_TOKEN` set, the Worker never stores the bot token and each Telegram update delivers only one message (the most important one) via the webhook response.
->
-> **Bot setup:** create a bot in BotFather, set `BOT_USERNAME`, `ADMIN_TELEGRAM_ID` (the admin's numeric Telegram id) and `APP_URL` in `wrangler.toml`, store `AUTH_SECRET` and `WEBHOOK_SECRET` with `wrangler secret put` (`BOT_TOKEN` is optional; without it, tokenless mode is used), then set the webhook:
-> `curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<worker>.workers.dev/telegram/webhook&secret_token=<WEBHOOK_SECRET>"`
-> The admin is auto-approved on their first `/start`.
-
 "Khras" means "conversation" in the Sistani (Zaboli) dialect.
 
 Our own group audio/video call room on Cloudflare — no account, no app install, just a link. The UI is available in Persian and English.
+
+This project was built from zero to finish entirely by AI: design, code, tests, and documentation.
 
 ### Why?
 
@@ -159,11 +172,11 @@ Call services already exist, but in some places they are filtered and need a VPN
 | Cloudflare Realtime SFU | The call center; each phone sends its audio/video once and the SFU distributes it to everyone else |
 | Cloudflare Realtime TURN | Fallback for networks that block direct connections; short-lived credentials are issued by the Worker |
 
-Entry is by room link only; the room code is random and hard to guess. After joining, each person gets a short-lived token, and API calls are accepted only with that token.
+Entry is by room link or room code; generated codes are 12 random, hard-to-guess characters. In a public room the code is an invite (anyone holding it joins directly); a private room needs host approval and can also have a room password. After joining, each person gets a short-lived token, and API calls are accepted only with that token.
 
 ### Staying free
 
-The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal usage cap (~17,000 participant-minutes/month, roughly 765 GB) stops new rooms before paid territory.
+The Worker and Durable Object run on the free plan. SFU and TURN share 1,000 GB/month of free egress (roughly 100 hours of five-person high-quality calls) and cost money beyond that; an internal, estimated usage cap (~17,000 participant-minutes/month, assuming roughly 45 MB of egress per minute, i.e. about 765 GB) stops new joins before paid territory. The cap is not a measurement of real Cloudflare egress; actual usage varies with video quality, screen sharing and audio-only mode, so it may trip a little early or late relative to real usage. The 1,000 GB is a shared allowance for the whole account: any other SFU app or TURN key on the same account eats from the same allowance, and Khras cannot see that usage. The internal cap is also not a hard zero-bill guarantee; it is an estimate checked when people join, so if the estimate trips late, calls already in progress run past it, or other account usage has consumed the allowance, a bill is possible. For safety, turn on Cloudflare billing alerts and watch usage in the dashboard. The host always sees the current monthly usage (minutes, estimated GB and percent of the cap) at the top of the room, updated every 30 seconds; other participants do not see it. The host can hide the usage badge and bring it back from the More menu, and that choice is stored on their own device. The displayed figure is an estimate derived from participant-minutes, not exact Cloudflare billing bytes; exact SFU usage analytics are not available through a public API.
 
 ### Setup
 
@@ -176,7 +189,9 @@ Three ways, easiest first:
 | `SFU_APP_ID` and `SFU_APP_SECRET` | Cloudflare dashboard → **Realtime** → create an SFU app; the ID and secret are shown there (the secret only once) |
 | `TURN_KEY_ID` and `TURN_KEY_SECRET` (optional, recommended) | Same **Realtime** section → create a TURN key |
 
-**Way 2 — automatic script (one command):** creates the SFU app and TURN key, deploys, and prints your ready URL. Needs a Cloudflare API token with least-privilege permissions only (Workers Scripts: Edit, Cloudflare Realtime: Edit, Account Settings: Read):
+Note: the deploy button sets up Khras itself only; the Telegram bot is not part of it and is deployed separately from the `bot/` folder (see `bot/README.md`).
+
+**Way 2 — automatic script (one command):** creates the SFU app and TURN key, deploys, and prints your ready URL. Needs a Cloudflare API token with least-privilege permissions only (Workers Scripts: Edit, Cloudflare Realtime: Edit, Account Settings: Read); scope it to that one account with the shortest expiry allowed, and delete it in the dashboard once setup finishes (Khras does not need it to run). The script asks for the token with hidden input; never put it in an environment variable or on a command line:
 
 ```bash
 git clone https://github.com/Hamedshahi5/khras && cd khras
@@ -185,21 +200,38 @@ git clone https://github.com/Hamedshahi5/khras && cd khras
 
 **Way 3 — manual:** set the keys only as secrets, never in code or config files:
 
+Because `SFU_APP_ID` and `SFU_APP_SECRET` are declared required in `wrangler.toml`, the first deploy must carry the secrets along. Create the temporary file with `mktemp`, `chmod 600` it before writing any value, and read values with hidden input (`read -rs`) so they land neither in shell history nor in any command's arguments. Never write secrets with a heredoc:
+
 ```bash
-wrangler secret put SFU_APP_ID
-wrangler secret put SFU_APP_SECRET
-wrangler secret put TURN_KEY_ID       # optional
-wrangler secret put TURN_KEY_SECRET   # optional
-wrangler deploy
+f=$(mktemp)
+chmod 600 "$f"
+read -r  SFU_APP_ID
+read -rs SFU_APP_SECRET; echo
+read -r  TURN_KEY_ID        # optional; leave empty if you have none
+read -rs TURN_KEY_SECRET; echo
+printf 'SFU_APP_ID=%s\nSFU_APP_SECRET=%s\n' "$SFU_APP_ID" "$SFU_APP_SECRET" > "$f"
+[ -n "$TURN_KEY_ID" ] && printf 'TURN_KEY_ID=%s\n' "$TURN_KEY_ID" >> "$f"
+[ -n "$TURN_KEY_SECRET" ] && printf 'TURN_KEY_SECRET=%s\n' "$TURN_KEY_SECRET" >> "$f"
+unset SFU_APP_ID SFU_APP_SECRET TURN_KEY_ID TURN_KEY_SECRET
+npx wrangler deploy --secrets-file "$f"
+rm -f "$f"
 ```
+
+After the first deploy, change any secret with `npx wrangler secret put <NAME>` (it prompts with hidden input).
 
 ### Test
 
 ```bash
-node test/sfu.mjs https://<your-worker>.workers.dev
+node test/bot.mjs        # Telegram bot against a fake API; no network
+node test/e2ee.mjs       # E2EE unit test: frames, chat, key rotation, tampering
+node test/password.mjs   # room-password security: PBKDF2 and attempt caps (live part with a worker URL)
+node test/audit.mjs      # audit regression: joins, approval, kicks, rate limits (offline)
+./setup.sh --self-test   # offline setup-script tests
+node test/sfu.mjs https://<your-worker>.workers.dev            # live: page, presence, API, real SFU session
+node test/host-settings.mjs https://<your-worker>.workers.dev  # live: host rules and room settings
 ```
 
-The test checks the page, two clients joining a room, API authentication, ICE retrieval (including TURN), and creating a real SFU session. Real audio/video can only be tested on real phones.
+The live tests check the page, two clients joining a room, API authentication, ICE retrieval (TURN only when configured on that Worker), creating a real SFU session, and the host rules, and exit nonzero on any failure. Real audio/video can only be tested on real phones.
 
 ### Features
 
@@ -213,24 +245,29 @@ The test checks the page, two clients joining a room, API authentication, ICE re
 | Audio only (data saver) | Video is neither sent nor received |
 | Camera flip | Front/back without dropping the call |
 | Auto-reconnect | Network drops rejoin the same room |
-| Host controls | The room creator is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
+| Host controls | The first person to enter the room is host: pre-join settings (lock, max participants, chat), lock, remove and hand over host; non-hosts never see the controls, and if the host leaves without handing over, the longest-present member becomes host |
 | PWA | Installable; only the app shell is cached, never media or API |
+| End-to-end encryption (on by default) | Prominent toggle in the lobby; the host can also switch it mid-call from the room badge; private room with host approval or public room with direct join; keys stay on phones and rotate on every join/leave; optional room password |
+| Join by code & layouts | Join by link, room code, or QR; layouts for 1–8 people (floating self-view, grid, and spotlight for screen sharing) |
 
 ### Security
 
 - Each person's SFU session is locked to them and their room; publishing is allowed only on your own session and subscribing only to tracks announced in the same room. Track names are generated by the server.
-- Only generated room codes of 10+ characters are accepted; empty rooms expire.
-- An internal monthly usage cap stops new rooms before paid egress; join and API rate limits per IP and per room.
-- Join tokens last 6 hours and travel in the `Authorization: Bearer` header; TURN credentials last 1 hour.
+- Room codes of 10–32 characters (`A-Za-z0-9-`) are accepted; Khras-generated codes are 12 random characters and are the recommended choice, because a hand-picked guessable code (a name, a date) can be tried by anyone. Empty rooms expire, but the code itself can be reused later — links are not permanently invalidated.
+- The internal monthly usage cap is an estimate designed to stop new joins before paid egress, not a hard zero-bill guarantee (see "Staying free"); join and API rate limits per IP and per room.
+- Join tokens last 6 hours, travel in the `Authorization: Bearer` header, and renew via the periodic ping while you stay in the call (long calls do not drop mid-way); TURN credentials last 1 hour and are re-fetched when the connection is rebuilt.
 - Security headers: CSP, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, and a self-only Permissions-Policy.
 - Chat renders as text only (no HTML execution) with length and rate caps.
+- **End-to-end encryption (E2EE) is on by default;** its toggle is prominent in the lobby and the host can switch it mid-call from the room badge (others only see the state). In an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 200 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops. Each device has a persistent signing identity: join requests and room-key distribution are signed, the identity fingerprint shows on the host approval card, and after approval each member's identity and key are pinned; changing either needs fresh approval. MLS (RFC 9420) was researched and spiked, but its ready browser library (ts-mls) has no security audit, so it is not the default until independently audited; see MLS-RESEARCH.md.
+- A browser without encryption support gets a clear warning and joins unencrypted only by its own explicit choice; the "no end-to-end encryption" badge is visible to everyone and there is no silent unencrypted path.
+- Honest limits: names, join/leave times and IPs are visible to Cloudflare. Audio, video and chat content is hidden from Cloudflare only in an encrypted room; when the host turns E2EE off, Cloudflare sits in the middle and technically has access to audio, video and chat content, and chat text stays readable on the server. Any participant can record their screen. Because the page comes from the server, trusting the page code is the same limit as every web E2EE; the code is open source so it can be checked.
 
 ### Status
 
 - The SFU version is built and deployed; the automated test above passes.
 - Real two-phone audio/video testing (Wi-Fi and mobile data, no VPN) has not been done yet.
-- The Telegram invite bot is ready in `bot/` and only needs a BotFather token.
-- Next steps: room password or join approval, and adaptive quality.
+- The Telegram invite bot is ready in `bot/`; it is a separate Worker (`bot/wrangler.toml`) needing a BotFather token, your Khras URL, and a mandatory `WEBHOOK_SECRET` (setup in `bot/README.md`). A room it creates has E2EE on and is private by default, and the first person to enter is host and owns the settings; the bot says so in its message.
+- End-to-end encryption, host approval, public/private rooms and room password are built and checked with automated and headless-browser tests; measuring on a real weak phone and real Safari still remains.
 
 ### Inspiration and credit
 
