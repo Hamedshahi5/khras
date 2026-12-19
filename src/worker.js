@@ -3941,7 +3941,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v42";
+const CACHE = "khras-shell-v43";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4543,6 +4543,7 @@ const PAGE = `<!doctype html>
   .voicePlay svg { display:block; }
   .voiceTime { min-width:30px; }
   .voicePlay { background:#1c1c1c; border:1px solid var(--amber); }
+  .voicePlay svg { width:26px !important; height:26px !important; flex:none; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
