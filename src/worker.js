@@ -2991,7 +2991,10 @@ export class CallRoom {
       }
       const iv = typeof msg.iv === "string" ? msg.iv : "";
       const ct = typeof msg.ct === "string" ? msg.ct : "";
-      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{1,2000}$/.test(ct)) {
+      // ویس شخصی تکه‌تکه می‌آید و هر تکه از پیام متنی بزرگ‌تر است؛
+      // سقف بزرگ فقط برای تکه‌ی ویس است، متن شخصی همان سقف قبلی را دارد.
+      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]+$/.test(ct) ||
+          ct.length > (msg.voice ? 20000 : 2000)) {
         this.send(ws, { type: "dm-unavailable" });
         return;
       }
@@ -3005,7 +3008,7 @@ export class CallRoom {
       }
       const entry = { type: "dm", dm: true, from: sender.id, name: sender.name,
         to: targetFresh.att.id, toName: targetFresh.att.name, iv, ct, mid,
-        ts: Date.now() };
+        voice: !!msg.voice, ts: Date.now() };
       this.send(targetFresh.ws, entry);
       this.send(ws, entry);
       return;
@@ -3938,7 +3941,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v41";
+const CACHE = "khras-shell-v42";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4539,6 +4542,7 @@ const PAGE = `<!doctype html>
   .voiceBars { overflow:hidden; gap:4px; }
   .voicePlay svg { display:block; }
   .voiceTime { min-width:30px; }
+  .voicePlay { background:#1c1c1c; border:1px solid var(--amber); }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -7560,8 +7564,8 @@ function renderWho(who) {
 function buildVoicePlayer(audio) {
   var wrap = document.createElement("div"); wrap.className = "voicePlayer";
   var btn = document.createElement("button"); btn.type = "button"; btn.className = "voicePlay";
-  var playSvg = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
-  var pauseSvg = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  var playSvg = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#f5b041" stroke-width="2" stroke-linejoin="round"><path d="M7 4.5v15l13-7.5z"/></svg>';
+  var pauseSvg = '<svg viewBox="0 0 24 24" width="22" height="22" fill="#f5b041"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
   btn.innerHTML = playSvg;
   var bars = document.createElement("div"); bars.className = "voiceBars";
   var seed = 12345;
@@ -7651,16 +7655,31 @@ function addChat(msg, isHistory, historySeen) {
     if (plain !== null && plain.indexOf("VOICECHUNK:") === 0) {
         var parts = plain.split(":");
         var vkey = parts[3], vi = +parts[1], vn = +parts[2];
+        if (!(vn >= 1 && vn <= 20 && vi >= 0 && vi < vn && vkey)) {
+          div.style.display = "none"; return;
+        }
         window.__voiceParts = window.__voiceParts || {};
-        var store = window.__voiceParts[vkey] = window.__voiceParts[vkey] || { n: vn, got: {}, txt: txt };
-        store.got[vi] = parts.slice(4).join(":"); if (vi > 0) div.style.display = "none";
-        txt.textContent = "🎙️ …";
-        if (Object.keys(store.got).length === vn) {
+        // تکه‌ها به فرستنده و شخصی/گروهی بودن گره می‌خورند تا ویس دو نفر
+        // یا ویس شخصی و گروهی با هم قاطی نشوند.
+        var storeKey = msg.from + "|" + (msg.dm ? "dm" : "chat") + "|" + vkey;
+        var store = window.__voiceParts[storeKey] =
+          window.__voiceParts[storeKey] || { n: vn, got: {}, txt: null, timer: null };
+        if (store.n !== vn) { div.style.display = "none"; return; }
+        store.got[vi] = parts.slice(4).join(":");
+        // حباب قابل‌مشاهده همیشه تکه‌ی صفر است، حتی اگر رمزگشایی تکه‌ها
+        // خارج از ترتیب تمام شود؛ وگرنه پخش‌کننده در حباب مخفی می‌نشست.
+        if (vi === 0) store.txt = txt; else div.style.display = "none";
+        if (store.txt) store.txt.textContent = "…";
+        if (!store.timer) store.timer = setTimeout(function () {
+          delete window.__voiceParts[storeKey];
+        }, 120000);
+        if (Object.keys(store.got).length === vn && store.txt) {
+          clearTimeout(store.timer);
           var full = "";
           for (var k = 0; k < vn; k++) full += store.got[k];
           var au2 = document.createElement("audio"); au2.controls = true; try { var mime = full.slice(5, full.indexOf(";")); var bin = atob(full.slice(full.indexOf(",") + 1)); var bytes = new Uint8Array(bin.length); for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j); au2.src = URL.createObjectURL(new Blob([bytes], { type: mime })); } catch (e) { au2.src = full; }
           store.txt.textContent = ""; store.txt.appendChild(buildVoicePlayer(au2));
-          delete window.__voiceParts[vkey];
+          delete window.__voiceParts[storeKey];
         }
       }
       else if (plain !== null && plain.indexOf("VOICE:data:audio") === 0) { var au = document.createElement("audio"); au.controls = true; au.src = plain.slice(6); txt.textContent = ""; txt.appendChild(au); } else if (plain !== null) txt.textContent = plain;
@@ -7770,9 +7789,31 @@ $("chatInput").addEventListener("input", function () {
   $("voiceBtn").classList.toggle("hide", !!$("chatInput").value.trim());
 });
 var voiceRec = null, voiceChunks = [], voiceStream = null;
+var voiceTargetId = "", voiceTargetName = "";
 $("voiceBtn").onclick = async function () {
   if (voiceRec && voiceRec.state === "recording") { voiceRec.stop(); return; }
   if (!navigator.mediaDevices || !window.MediaRecorder) { setStatus(t("voiceUnsupported")); return; }
+  if (!ws || ws.readyState !== 1 || !joinedRoom) {
+    setStatus(t("reconnecting")); return;
+  }
+  // گیرنده‌ی ویس همان گیرنده‌ی انتخاب‌شده هنگام شروع ضبط است و در طول
+  // ضبط عوض نمی‌شود. ویس شخصی هرگز به‌جای پیام شخصی گروهی فرستاده نمی‌شود.
+  if (dmTargetHold) {
+    setStatus(t("dmTargetHold", { name: chatTargetName || t("guest") }));
+    return;
+  }
+  voiceTargetId = chatTargetId; voiceTargetName = chatTargetName;
+  var startTarget = voiceTargetId ? peers.get(voiceTargetId) : null;
+  if (voiceTargetId && (!startTarget || effectivePlain() || !myIdentity ||
+      !startTarget.pub || startTarget.plain)) {
+    setStatus(t("dmUnavailable") +
+      (startTarget && startTarget.plain ? " " + t("plainPeerNote") : ""));
+    return;
+  }
+  if (!voiceTargetId && !effectivePlain() && sendLocked()) {
+    setStatus(t(e2eeBroken() ? "e2eeFailed" : "e2eeRotateLocked"));
+    syncE2ee(); return;
+  }
   try {
     voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     voiceChunks = [];
@@ -7791,12 +7832,30 @@ $("voiceBtn").onclick = async function () {
       var chunkSize = 6000;
       var total = Math.ceil(dataUrl.length / chunkSize);
       var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
-      if (!effectivePlain() && !epochKey) { setStatus(t("chatNoKey")); return; }
+      // گیرنده هنگام ضبط ممکن است رفته یا plain شده باشد؛ در آن صورت ویس
+      // شخصی ارسال نمی‌شود و به هیچ‌وجه گروهی نمی‌شود.
+      var targetId = voiceTargetId;
+      var target = targetId ? peers.get(targetId) : null;
+      if (!ws || ws.readyState !== 1 || !joinedRoom) {
+        setStatus(t("reconnecting")); return;
+      }
+      if (targetId && (!target || effectivePlain() || !myIdentity ||
+          !target.pub || target.plain)) {
+        setStatus(t("dmUnavailable")); return;
+      }
+      if (!targetId && !effectivePlain() && !epochKey) {
+        setStatus(t("chatNoKey")); return;
+      }
       for (var i = 0; i < total; i++) {
         var mid = newMsgId();
         var payload = "VOICECHUNK:" + i + ":" + total + ":" + vkey + ":" +
           dataUrl.slice(i * chunkSize, (i + 1) * chunkSize);
-        if (effectivePlain()) {
+        if (targetId) {
+          var dmSealed = await KhrasEpoch.dmEncrypt(
+            myIdentity.privateKey, target.pub, myId, targetId, payload, mid);
+          ws.send(JSON.stringify({ type: "dm", to: targetId, mid: mid,
+            voice: true, iv: dmSealed.iv, ct: dmSealed.ct }));
+        } else if (effectivePlain()) {
           ws.send(JSON.stringify({ type: "chat", text: payload, mid: mid, voice: true }));
         } else {
           var sealed = await KhrasEpoch.chatEncrypt(epochKey, currentEpochId, myId, payload, mid);

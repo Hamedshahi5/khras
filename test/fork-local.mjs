@@ -588,7 +588,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(!page.includes("\0"), "page has no NUL");
   assert.ok(page.includes('id="verifyCode"'), "verify code in more menu");
   assert.ok(page.includes("khrasEpochFactory"), "epoch crypto embedded");
-  assert.ok(page.includes("khras-shell-v41") === false, "cache version in SW only");
+  assert.ok(page.includes("khras-shell-v42") === false, "cache version in SW only");
   assert.ok(page.includes('id="usageBadge"'), "usage badge in page");
   assert.ok(page.includes('id="passwordSheet"'), "password sheet in page");
   assert.ok(page.includes('id="roomPasswordInput"'), "room password setting in page");
@@ -596,7 +596,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(page.includes("dmEncrypt"), "pairwise DM crypto embedded");
   assert.ok(page.includes("function cleanName"), "client name cleaning present");
   const sw = await (await call("/sw.js")).text();
-  assert.ok(sw.includes("khras-shell-v41"), "service worker cache bumped");
+  assert.ok(sw.includes("khras-shell-v42"), "service worker cache bumped");
   const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map((m) => m[1]).filter((src) => src.includes("khrasEpochFactory"));
   assert.equal(scripts.length, 1);
@@ -924,6 +924,33 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(plainD.pair.server.sent.some((m) => m.type === "dm-unavailable"),
     "plain sender DM rejected");
   assert.equal(guestD.pair.server.sent.filter((m) => m.type === "dm").length, dmCountB);
+
+  // private voice chunk: larger than a text DM, still pairwise-encrypted,
+  // only sender+recipient, never stored; same size without voice flag fails
+  const voicePayload = "VOICECHUNK:0:2:voicekey123456:" + "A".repeat(6000);
+  const voiceSealed = await KhrasEpoch.dmEncrypt(
+    A.privateKey, B.pub, hostDw.id, guestDw.id, voicePayload, "mid-voice-01");
+  assert.ok(voiceSealed.ct.length > 2000, "voice chunk exceeds text DM cap");
+  await hostD.send({ type: "dm", to: guestDw.id, voice: true,
+    iv: voiceSealed.iv, ct: voiceSealed.ct, mid: "mid-voice-01" });
+  const voiceGot = guestD.pair.server.sent.find(
+    (m) => m.type === "dm" && m.voice === true);
+  assert.ok(voiceGot && voiceGot.ct === voiceSealed.ct,
+    "private voice chunk reaches only the recipient");
+  assert.equal(await KhrasEpoch.dmDecrypt(B.privateKey, A.pub,
+    voiceGot.from, voiceGot.to, voiceGot.iv, voiceGot.ct, "mid-voice-01"),
+    voicePayload, "recipient decrypts private voice chunk");
+  assert.ok(!thirdD.pair.server.sent.some((m) => m.ct === voiceSealed.ct),
+    "third member receives no private voice");
+  assert.ok(!JSON.stringify([...hostD.doInst.ctx._store.values()])
+    .includes(voiceSealed.ct), "private voice is not stored");
+  const unavailableBefore = hostD.pair.server.sent
+    .filter((m) => m.type === "dm-unavailable").length;
+  await hostD.send({ type: "dm", to: guestDw.id,
+    iv: voiceSealed.iv, ct: voiceSealed.ct, mid: "mid-voice-02" });
+  assert.equal(hostD.pair.server.sent
+    .filter((m) => m.type === "dm-unavailable").length, unavailableBefore + 1,
+    "oversized text DM still rejected without voice flag");
 }
 
 // 27) chat-only rejected from every media action; usage cap on publish/subscribe
@@ -2088,7 +2115,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
     "senderMeta", "receiverMeta", "handleE2eeWorkerError",
     "reattachEncryptedMedia", "lockUnattachedSenders", "startLobbyMedia",
     "getLobbyMedia", "body.chatonly header", "body.chatonly #usageBadge",
-    "cancelDistribution", "resendCurrentEpoch", "dmTargetHold",
+    "cancelDistribution", "resendCurrentEpoch", "dmTargetHold", "voiceTargetId",
   ]) {
     assert.ok(page.includes(marker), "round-2 page marker: " + marker);
   }
