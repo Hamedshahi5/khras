@@ -559,6 +559,9 @@ const SEC_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Permissions-Policy": "camera=(self), microphone=(self), display-capture=(self)",
   "X-Frame-Options": "DENY",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
 function withSec(headers) {
@@ -742,6 +745,7 @@ export class CallRoom {
     this._lastEpochRequestFrom = null;
     this._closingCache = null;
     this._closingInFlight = null;
+    this._chatSeen = new Map(); // dedup چت/DM: from|mid -> زمان
   }
 
   // عملیات حساس (ورود، کنترل میزبان، رمز، خروج، api-auth) یکی‌یکی اجرا
@@ -845,6 +849,19 @@ export class CallRoom {
     if (!delta) return null;
     const mine = Object.assign({}, fresh, delta,
       { attVer: (fresh.attVer || 0) + 1 });
+    // فشرده‌سازی attachment: آرایه‌های نرخ همه پنجره‌ی ۶۰ ثانیه‌ای دارند؛
+    // ورودی کهنه فقط جا می‌گیرد و به سقف اندازه‌ی attachment نزدیک می‌کند.
+    const pruneNow = Date.now();
+    for (const f of ["chatTimes", "reactTimes", "stateTimes", "handTimes",
+      "epochTimes", "hostTimes", "pingTimes", "requestTimes",
+      "rotationTimes", "ackTimes", "iceTimes", "sessionTimes"]) {
+      if (Array.isArray(mine[f])) {
+        mine[f] = mine[f].filter((t) => pruneNow - t < 600000).slice(-160);
+      }
+    }
+    if (Array.isArray(mine.sessionIds) && mine.sessionIds.length > 16) {
+      mine.sessionIds = mine.sessionIds.slice(-16);
+    }
     try { ws.serializeAttachment(mine); } catch (e) { return null; }
     return mine;
   }
@@ -1383,6 +1400,19 @@ export class CallRoom {
     const d = new Date();
     return "usage2:" + d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0");
   }
+  // ماه‌های قدیمی مصرف پاک می‌شوند؛ فقط ماه جاری و ماه قبل می‌مانند تا
+  // storage نمونه‌ی داخلی بی‌نهایت رشد نکند.
+  async pruneOldUsageMonths() {
+    const now = new Date();
+    const keep = new Set([this.monthKey()]);
+    const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    keep.add("usage2:" + prev.getUTCFullYear() + "-" +
+      String(prev.getUTCMonth() + 1).padStart(2, "0"));
+    const all = await this.ctx.storage.list({ prefix: "usage2:" }).catch(() => new Map());
+    for (const k of all.keys()) {
+      if (!keep.has(k)) await this.ctx.storage.delete(k).catch(() => {});
+    }
+  }
 
   // --- بستن session/trackهای SFU ---
   // هر track تا تأیید بسته‌شدن در دفتر پایدار closing می‌ماند و اشتراکش
@@ -1910,6 +1940,7 @@ export class CallRoom {
 
     // --- نمونه‌های داخلی: شمارش مصرف ماهانه و محدودیت نرخ ---
     if (url.pathname === "/usage-get") {
+      await this.pruneOldUsageMonths();
       const units = (await this.ctx.storage.get(this.monthKey())) || 0;
       return json({ units });
     }
@@ -1930,6 +1961,7 @@ export class CallRoom {
           return json({ ok: true, units, duplicate: true });
         }
       }
+      await this.pruneOldUsageMonths();
       const key = this.monthKey();
       const units = ((await this.ctx.storage.get(key)) || 0) + add;
       await this.ctx.storage.put(key, units);
@@ -2035,13 +2067,17 @@ export class CallRoom {
         // سقف مصرف ICE/TURN: سقف قطعی یعنی رد؛ مصرف نامعلوم یعنی فقط STUN
         // و هیچ اعتبار TURN تازه‌ای صادر نمی‌شود.
         if (usageKnownCap) return json({ ok: false, error: "usage-cap" }, 429);
+        // سقف پنجره‌ای ICE: ۶ بار در ۱۰ دقیقه برای هر سوکت و ۱۲ بار
+        // برای هر UID؛ تماس طولانی با تغییر شبکه قفل نمی‌شود.
+        const iceWin = (a) => (a.iceTimes || []).filter((t) => now - t < 600000);
+        const myIce = iceWin(att);
         const uidIce = this.peers()
           .filter((p) => String(p.att.uid) === String(att.uid))
-          .reduce((sum, p) => sum + (p.att.iceCount || 0), 0);
-        if ((att.iceCount || 0) >= 6 || uidIce >= 12) {
+          .reduce((sum, p) => sum + iceWin(p.att).length, 0);
+        if (myIce.length >= 6 || uidIce >= 12) {
           return json({ ok: false, error: "ice-cap" }, 429);
         }
-        if (!save({ iceCount: (att.iceCount || 0) + 1 })) {
+        if (!save({ iceTimes: myIce.concat(now), iceCount: myIce.length + 1 })) {
           return json({ ok: false, error: "not-in-room" }, 403);
         }
         return json({ ok: true, turnAllowed: usage.units !== null && !authTransient });
@@ -2049,11 +2085,14 @@ export class CallRoom {
       if (body.action === "session") {
         const reservations = (att.sessionReservations || [])
           .filter((r) => r.exp > now);
+        // سقف پنجره‌ای session: ۳ ساخت در ۱۰ دقیقه برای هر سوکت و ۶ تا
+        // برای هر UID؛ بازسازی اتصال در تماس طولانی ممکن می‌ماند.
+        const sessWin = (a) => (a.sessionTimes || []).filter((t) => now - t < 600000);
         const uidSessions = this.peers()
           .filter((p) => String(p.att.uid) === String(att.uid))
-          .reduce((sum, p) => sum + (p.att.sessionCount || 0) +
+          .reduce((sum, p) => sum + sessWin(p.att).length +
             (p.att.sessionReservations || []).filter((r) => r.exp > now).length, 0);
-        if ((att.sessionCount || 0) + reservations.length >= 3 || uidSessions >= 6) {
+        if (sessWin(att).length + reservations.length >= 3 || uidSessions >= 6) {
           return json({ ok: false, error: "session-cap" }, 429);
         }
         const reservationId = crypto.randomUUID();
@@ -2066,9 +2105,10 @@ export class CallRoom {
       if (body.action === "session-rollback") {
         const reservations = (att.sessionReservations || [])
           .filter((r) => r.exp > now && r.id !== body.reservationId);
-        save({ sessionReservations: reservations,
-          sessionCount: body.reservationId ? (att.sessionCount || 0)
-            : Math.max(0, (att.sessionCount || 0) - 1) });
+        const sessTimes = (att.sessionTimes || []).filter((t) => now - t < 600000);
+        if (!body.reservationId && sessTimes.length) sessTimes.pop();
+        save({ sessionReservations: reservations, sessionTimes: sessTimes,
+          sessionCount: sessTimes.length });
         return json({ ok: true });
       }
       if (body.action === "register-session") {
@@ -2087,7 +2127,8 @@ export class CallRoom {
         const hasReservation = body.reservationId
           ? reservations.some((r) => r.id === body.reservationId)
           : reservations.length > 0;
-        if (!hasReservation && (att.sessionCount || 0) >= 3) {
+        const sessWin2 = (att.sessionTimes || []).filter((t) => now - t < 600000);
+        if (!hasReservation && sessWin2.length >= 3) {
           return json({ ok: false, error: "session-cap" }, 429);
         }
         const oldSessionId = att.sessionId;
@@ -2096,7 +2137,8 @@ export class CallRoom {
           sessionId: body.sessionId,
           sessionIds: [...new Set([...(att.sessionIds || []),
             ...(oldSessionId ? [oldSessionId] : []), body.sessionId])],
-          sessionCount: (att.sessionCount || 0) + 1,
+          sessionTimes: sessWin2.concat(now),
+          sessionCount: sessWin2.length + 1,
           sessionReservations: reservations.filter(
             (r) => r.id !== body.reservationId),
           published: (att.published || []).filter(
@@ -2361,7 +2403,8 @@ export class CallRoom {
       ipHash: (request.headers.get("X-Khras-IpHash") || "").slice(0, 32),
       tgName: cleanName(tgName, 64),
       host: false, handUp: false, state: {}, joinedAt: 0, lastAccrue: 0, lastPing: 0,
-      iceCount: 0, sessionCount: 0, subCount: 0, chatTimes: [], reactTimes: [],
+      iceCount: 0, sessionCount: 0, iceTimes: [], sessionTimes: [],
+      subCount: 0, chatTimes: [], reactTimes: [],
       stateTimes: [], handTimes: [], epochTimes: [], hostTimes: [], pingTimes: [],
       requestTimes: [], rotationTimes: [], lastEpochSeq: 0, lastAuthCheck: 0,
       lastAuthOkAt: 0, authFailSince: 0, usageFailSince: 0, gone: false, attVer: 0,
@@ -2530,6 +2573,24 @@ export class CallRoom {
     if (times.length >= limit) return null;
     times.push(now);
     return times;
+  }
+  // dedup سرور چت/DM بر اساس فرستنده و mid: retry همان پیام دوباره
+  // در تاریخچه ثبت یا پخش نمی‌شود. حافظه‌ای و محدود است؛ بعد از restart
+  // نمونه، تاریخچه‌ی ذخیره‌شده هم در مسیر چت چک می‌شود.
+  chatSeenBefore(from, mid) {
+    const now = Date.now();
+    const key = from + "|" + mid;
+    if (this._chatSeen.has(key)) return true;
+    this._chatSeen.set(key, now);
+    if (this._chatSeen.size > 1024) {
+      for (const [k, v] of this._chatSeen) {
+        if (now - v > 3600000) this._chatSeen.delete(k);
+      }
+      while (this._chatSeen.size > 1024) {
+        this._chatSeen.delete(this._chatSeen.keys().next().value);
+      }
+    }
+    return false;
   }
   // سقف کنترل‌های میزبان روی تازه‌ترین attachment اعمال می‌شود.
   hostRate(ws, att) {
@@ -2940,6 +3001,7 @@ export class CallRoom {
         entry = { from: fresh.id, name: fresh.name, iv, ct, voice: !!msg.voice,
           epoch: msg.epoch >>> 0, mid, ts: Date.now() };
       }
+      if (this.chatSeenBefore(fresh.id, mid)) return; // retry تکراری
       const times = this.rateOk(fresh, "chatTimes", 20, 60000);
       if (!times) { this.send(ws, { type: "chat-rate" }); return; }
       if (!this.patchAttachment(ws, { chatTimes: times })) return;
@@ -2950,8 +3012,10 @@ export class CallRoom {
         if (!sender || !!sender.plain !== !!entry.plain) return;
         if (!(await this.getSettings()).chatOn) return;
         entry.name = sender.name;
-        let history = entry.voice ? ((await this.ctx.storage.get("chat")) || []) : ((await this.ctx.storage.get("chat")) || [])
-          .concat(entry.voice ? [] : entry).slice(-100);
+        const stored = (await this.ctx.storage.get("chat")) || [];
+        if (!entry.voice && stored.some((h) => h && h.from === entry.from &&
+            h.mid === entry.mid)) return;
+        let history = entry.voice ? stored : stored.concat(entry).slice(-100);
         const enc = new TextEncoder();
         while (history.length > 1 &&
                enc.encode(JSON.stringify(history)).length > MAX_CHAT_HISTORY_BYTES) {
@@ -2998,6 +3062,7 @@ export class CallRoom {
         this.send(ws, { type: "dm-unavailable" });
         return;
       }
+      if (this.chatSeenBefore(sender.id, mid)) return; // retry تکراری
       const times = this.rateOk(sender, "chatTimes", 20, 60000);
       if (!times) { this.send(ws, { type: "chat-rate" }); return; }
       if (!this.patchAttachment(ws, { chatTimes: times })) return;
@@ -3180,6 +3245,10 @@ export class CallRoom {
       const patch = msg.type === "lock" ? { locked: !!msg.locked } : msg.settings;
       const current = await this.getSettings();
       const merged = sanitizeSettings(patch, current);
+      // سقف نفرات زیر تعداد حاضران پایین نمی‌آید؛ وگرنه نمایش تنظیمات
+      // با وضعیت واقعی اتاق ناسازگار می‌شود و کسی هم بیرون نمی‌افتد.
+      merged.maxPeers = Math.max(merged.maxPeers,
+        Math.min(MAX_PEERS, this.peers().length));
       merged.hasPassword = !!(current.hasPassword ||
         (await this.ctx.storage.get("pwHash")));
       const fresh = this.freshPeer(ws);
@@ -3941,7 +4010,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v43";
+const CACHE = "khras-shell-v44";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4327,6 +4396,12 @@ const PAGE = `<!doctype html>
               display:none; justify-content:center; pointer-events:none; }
   #waiting span { background:rgba(10,10,10,.78); border:1px solid #2a2a2a; border-radius:999px;
               padding:9px 18px; font-size:13.5px; color:#e8e8e8; }
+  #waiting .waitingInner { display:flex; align-items:center; gap:10px; }
+  #waitingInviteBtn { pointer-events:auto; background:var(--amber); color:var(--amber-ink);
+              border:0; border-radius:999px; padding:10px 18px; font-size:13.5px;
+              font-weight:800; font-family:inherit; cursor:pointer; min-height:44px; }
+  #roomHint .chip svg, .lockIcon svg { width:15px; height:15px; flex:none; }
+  .lockIcon { display:inline-flex; align-items:center; }
   #toast { position:fixed; z-index:60; inset-inline:0; bottom:calc(108px + env(safe-area-inset-bottom));
               display:flex; justify-content:center; pointer-events:none; padding:0 18px;
               opacity:0; transform:translateY(8px); transition:opacity .25s, transform .25s; }
@@ -4609,7 +4684,7 @@ const PAGE = `<!doctype html>
   <button type="button" data-emoji="🎉" aria-label="party">🎉</button>
   <button type="button" id="handBtn">✋ <span data-i18n="raiseHand">دست</span></button>
 </div></div>
-<div id="waiting"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span></div>
+<div id="waiting"><div class="waitingInner"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span><button type="button" id="waitingInviteBtn"><span data-i18n="shareTitle">دعوت به اتاق</span></button></div></div>
 <div id="usageBadge" hidden role="status"></div>
 <div id="callTimer">00:00</div>
 <div id="toast" role="status"><span></span></div>
@@ -4660,7 +4735,7 @@ const PAGE = `<!doctype html>
       <button id="screenBtn"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
       <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
       <button id="e2eeCallBtn"><span>🔐 <span data-i18n="e2eeShort">رمزنگاری</span></span><span class="st" id="e2eeCallState"></span></button>
-      <button id="lockBtn" hidden><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
+      <button id="lockBtn" hidden><span class="lockIcon" id="lockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
       <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
     </div>
     <div id="verifyCode"></div>
@@ -4678,7 +4753,7 @@ const PAGE = `<!doctype html>
     <h3 data-i18n="roomSettings">تنظیمات اتاق</h3>
     <p class="hint" id="settingsHint"></p>
     <div class="actions">
-      <button id="setLockBtn"><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
+      <button id="setLockBtn"><span class="lockIcon" id="setLockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
       <button id="setChatBtn"><span data-i18n="chatSetting">چت</span><span class="st" id="setChatState"></span></button>
       <div class="stepper"><span data-i18n="maxPeople">حداکثر نفرات</span>
         <span class="ctl"><button type="button" id="maxMinus" aria-label="-">−</button><b id="maxVal">8</b><button type="button" id="maxPlus" aria-label="+">+</button></span>
@@ -4946,7 +5021,10 @@ function renderRoomChip(copied) {
   chip.classList.toggle("copied", !!copied);
   chip.textContent = "";
   chip.appendChild(document.createTextNode(copied ? t("copied") : t("roomCode") + " "));
-  if (!copied) { var b = document.createElement("b"); b.textContent = room; chip.appendChild(b); }
+  if (!copied) { var b = document.createElement("b"); b.textContent = room; chip.appendChild(b);
+    var ic = document.createElement("span"); ic.className = "lockIcon"; ic.setAttribute("aria-hidden", "true");
+    ic.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    chip.appendChild(ic); }
 }
 function applyLang() {
   document.documentElement.lang = lang;
@@ -5042,6 +5120,17 @@ try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
 function syncAvatar() { var n = cleanName($("name").value, 24);
   $("previewAvatar").textContent = n ? n[0] : (lang === "en" ? "?" : "؟"); }
 $("name").addEventListener("input", syncAvatar);
+$("name").addEventListener("keydown", function (e) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  var jb = $("joinBtn");
+  if (jb && !jb.disabled && !document.body.classList.contains("incall")) jb.click();
+});
+$("roomCodeInput").addEventListener("keydown", function (e) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  $("roomCodeBtn").click();
+});
 syncAvatar();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(function () {});
@@ -6492,6 +6581,11 @@ function syncButtons() {
     v && v.readyState === "live" && v.enabled ? "flex" : "none";
   syncMore();
 }
+function lockIconSvg(locked) {
+  return locked
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
+}
 function syncMore() {
   var sb = $("screenBtn"), ab = $("audioOnlyBtn"), lb = $("lockBtn");
   if (!sb) return;
@@ -6503,6 +6597,7 @@ function syncMore() {
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
   $("lockState").textContent = roomLocked ? t("on") : t("off");
+  $("lockIcon").innerHTML = lockIconSvg(roomLocked);
   $("hostSettingsBtn").hidden = !isHost;
   $("hostSettingsState").textContent =
     t("maxPeople") + ": " + (roomSettings ? roomSettings.maxPeers : 8);
@@ -6534,6 +6629,7 @@ function syncSettingsSheet() {
     t(settingsMode === "room" ? "settingsHintHost" : "settingsHintLobby");
   $("setLockBtn").classList.toggle("active", s.locked);
   $("setLockState").textContent = s.locked ? t("on") : t("off");
+  $("setLockIcon").innerHTML = lockIconSvg(s.locked);
   $("setChatBtn").classList.toggle("active", s.chatOn);
   $("setChatState").textContent = s.chatOn ? t("on") : t("off");
   $("maxVal").textContent = s.maxPeers;
@@ -8226,6 +8322,7 @@ $("nativeShareBtn").onclick = async function () {
   try { await navigator.share({ title: t("appName"), url: roomLink() }); } catch (e) {}
 };
 $("shareBtn").onclick = openShare;
+$("waitingInviteBtn").onclick = openShare;
 var __lastTyping = 0; document.addEventListener("input", function (e) { if (e.target && e.target.id === "chatInput" && ws && ws.readyState === 1 && Date.now() - __lastTyping > 2000) { __lastTyping = Date.now(); try { ws.send(JSON.stringify({ type: "typing" })); } catch (err) {} } });
 document.addEventListener("touchstart", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (m) m.__tx = e.touches[0].clientX; }, { passive: true });
 document.addEventListener("touchend", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (!m || m.__tx === undefined) return; var dx = e.changedTouches[0].clientX - m.__tx; if (Math.abs(dx) > 60) { var txt = m.querySelector(".txt"); var inp = $("chatInput"); if (txt && inp && txt.textContent) { inp.value = "«" + txt.textContent.slice(0, 60) + "» "; inp.focus(); } } }, { passive: true });
