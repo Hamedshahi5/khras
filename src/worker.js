@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v37";
+const CACHE = "khras-shell-v38";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -7593,7 +7593,7 @@ function addChat(msg, isHistory, historySeen) {
         if (Object.keys(store.got).length === vn) {
           var full = "";
           for (var k = 0; k < vn; k++) full += store.got[k];
-          var au2 = document.createElement("audio"); au2.controls = true; au2.src = full;
+          var au2 = document.createElement("audio"); au2.controls = true; try { var mime = full.slice(5, full.indexOf(";")); var bin = atob(full.slice(full.indexOf(",") + 1)); var bytes = new Uint8Array(bin.length); for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j); au2.src = URL.createObjectURL(new Blob([bytes], { type: mime })); } catch (e) { au2.src = full; }
           store.txt.textContent = ""; store.txt.appendChild(au2);
           delete window.__voiceParts[vkey];
         }
