@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v38";
+const CACHE = "khras-shell-v39";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4524,6 +4524,13 @@ const PAGE = `<!doctype html>
   #voiceBtn.recording { background:#3a1512; border-color:var(--red); animation:floaty 1s infinite; }
   #voiceBtn.hide { opacity:0; transform:scale(.6); pointer-events:none; width:0; margin:0; padding:0; border:0; }
   .msg audio { width:min(260px,62vw); height:40px; }
+  .voicePlayer { display:flex; align-items:center; gap:10px; direction:ltr; min-width:min(270px,68vw); }
+  .voicePlay { width:44px; height:44px; flex:none; border-radius:50%; background:var(--amber); color:var(--amber-ink); display:flex; align-items:center; justify-content:center; }
+  .voiceBars { flex:1; display:flex; align-items:center; gap:2px; height:36px; cursor:pointer; }
+  .voiceBars i { flex:1; min-width:2px; border-radius:2px; background:rgba(255,255,255,.28); }
+  .voiceBars i.played { background:var(--amber); }
+  .voiceTime { font-family:ui-monospace,monospace; font-size:12px; color:var(--mist); min-width:34px; }
+  .voiceSpeed { padding:3px 8px; border-radius:999px; background:rgba(245,176,65,.16); color:var(--amber); font-size:11.5px; font-weight:800; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -7542,6 +7549,56 @@ function renderWho(who) {
       (d.plain ? " " + t("plainChat") : "");
   }
 }
+function buildVoicePlayer(audio) {
+  var wrap = document.createElement("div"); wrap.className = "voicePlayer";
+  var btn = document.createElement("button"); btn.type = "button"; btn.className = "voicePlay";
+  var playSvg = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  var pauseSvg = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  btn.innerHTML = playSvg;
+  var bars = document.createElement("div"); bars.className = "voiceBars";
+  var seed = 12345;
+  for (var i = 0; i < 34; i++) {
+    seed = (seed * 9301 + 49297) % 233280;
+    var h = 22 + Math.abs(Math.sin(i * 0.55)) * 55 + (seed / 233280) * 23;
+    var bar = document.createElement("i"); bar.style.height = h + "%";
+    bars.appendChild(bar);
+  }
+  var time = document.createElement("span"); time.className = "voiceTime"; time.textContent = "0:00";
+  var speed = document.createElement("button"); speed.type = "button";
+  speed.className = "voiceSpeed"; speed.textContent = "1x";
+  var rates = [1, 1.5, 2], rateIdx = 0;
+  speed.onclick = function () {
+    rateIdx = (rateIdx + 1) % rates.length;
+    audio.playbackRate = rates[rateIdx];
+    speed.textContent = rates[rateIdx] + "x";
+  };
+  function fmt(sec) {
+    if (!isFinite(sec)) return "0:00";
+    return Math.floor(sec / 60) + ":" + String(Math.floor(sec % 60)).padStart(2, "0");
+  }
+  btn.onclick = function () {
+    document.querySelectorAll("audio").forEach(function (a) { if (a !== audio) a.pause(); });
+    if (audio.paused) audio.play(); else audio.pause();
+  };
+  audio.onplay = function () { btn.innerHTML = pauseSvg; };
+  audio.onpause = function () { btn.innerHTML = playSvg; };
+  audio.onloadedmetadata = function () { time.textContent = fmt(audio.duration); };
+  audio.ontimeupdate = function () {
+    var pct = audio.duration ? audio.currentTime / audio.duration : 0;
+    Array.from(bars.children).forEach(function (b, idx) {
+      b.classList.toggle("played", idx / bars.children.length <= pct);
+    });
+    time.textContent = fmt(audio.currentTime) ;
+  };
+  bars.onclick = function (e) {
+    var r = bars.getBoundingClientRect();
+    if (audio.duration) audio.currentTime = ((e.clientX - r.left) / r.width) * audio.duration;
+  };
+  audio.style.display = "none";
+  wrap.appendChild(btn); wrap.appendChild(bars); wrap.appendChild(time); wrap.appendChild(speed);
+  wrap.appendChild(audio);
+  return wrap;
+}
 function addChat(msg, isHistory, historySeen) {
   // ضد بازپخش: شناسه‌ی یکتای پیام فقط یک بار پذیرفته می‌شود. تاریخچه‌ی
   // بعد از reconnect از این قاعده معاف است و dedupe داخلی خودش را دارد تا
@@ -7594,7 +7651,7 @@ function addChat(msg, isHistory, historySeen) {
           var full = "";
           for (var k = 0; k < vn; k++) full += store.got[k];
           var au2 = document.createElement("audio"); au2.controls = true; try { var mime = full.slice(5, full.indexOf(";")); var bin = atob(full.slice(full.indexOf(",") + 1)); var bytes = new Uint8Array(bin.length); for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j); au2.src = URL.createObjectURL(new Blob([bytes], { type: mime })); } catch (e) { au2.src = full; }
-          store.txt.textContent = ""; store.txt.appendChild(au2);
+          store.txt.textContent = ""; store.txt.appendChild(buildVoicePlayer(au2));
           delete window.__voiceParts[vkey];
         }
       }
