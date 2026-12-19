@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v39";
+const CACHE = "khras-shell-v40";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4531,6 +4531,10 @@ const PAGE = `<!doctype html>
   .voiceBars i.played { background:var(--amber); }
   .voiceTime { font-family:ui-monospace,monospace; font-size:12px; color:var(--mist); min-width:34px; }
   .voiceSpeed { padding:3px 8px; border-radius:999px; background:rgba(245,176,65,.16); color:var(--amber); font-size:11.5px; font-weight:800; }
+  .voicePlay { background:transparent; border:2px solid var(--amber); color:var(--amber); }
+  .voiceBars { gap:5px; justify-content:center; }
+  .voiceBars i { flex:none; width:6px; height:6px !important; border-radius:50%; background:rgba(255,255,255,.3); transition:transform .15s, background .15s; }
+  .voiceBars i.played { background:var(--amber); transform:scale(1.35); }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -7557,7 +7561,7 @@ function buildVoicePlayer(audio) {
   btn.innerHTML = playSvg;
   var bars = document.createElement("div"); bars.className = "voiceBars";
   var seed = 12345;
-  for (var i = 0; i < 34; i++) {
+  for (var i = 0; i < 26; i++) {
     seed = (seed * 9301 + 49297) % 233280;
     var h = 22 + Math.abs(Math.sin(i * 0.55)) * 55 + (seed / 233280) * 23;
     var bar = document.createElement("i"); bar.style.height = h + "%";
