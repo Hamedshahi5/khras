@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v34";
+const CACHE = "khras-shell-v35";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -5042,7 +5042,7 @@ var lobbyPassword = ""; // فقط در حافظه؛ هرگز ذخیره نمی�
 var awaitingPassword = false;
 var settingsMode = "lobby";
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
-var lobbyMicOn = true, lobbyCamOn = true, micPublish = true, camPublish = true;
+var lobbyMicOn = false, lobbyCamOn = false, micPublish = false, camPublish = false;
 var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false;
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var connecting = false, welcomed = false, reconnectAttempts = 0;
@@ -6826,7 +6826,7 @@ function connectWs(isReconnect) {
       pingTimer = setInterval(function () {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "ping" }));
         epochWatch();
-      }, 30000);
+      }, 10000);
       setTimeout(epochWatch, 5000);
     }
     else if (msg.type === "peer-joined") {
@@ -7021,7 +7021,7 @@ function connectWs(isReconnect) {
     sessionId = null;
     updateCount();
     setTimeout(function () { connectWs(true); }, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+    reconnectDelay = Math.min(reconnectDelay * 2, 5000);
   };
 }
 function syncLobby() {
@@ -7696,14 +7696,14 @@ $("voiceBtn").onclick = async function () {
   try {
     voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     voiceChunks = [];
-    voiceRec = new MediaRecorder(voiceStream);
+    voiceRec = new MediaRecorder(voiceStream, { audioBitsPerSecond: 16000 });
     voiceRec.ondataavailable = function (e) { if (e.data.size) voiceChunks.push(e.data); };
     voiceRec.onstop = async function () {
       $("voiceBtn").classList.remove("recording");
       $("voiceBtn").innerHTML = '<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
       voiceStream.getTracks().forEach(function (tr) { tr.stop(); });
       var blob = new Blob(voiceChunks, { type: voiceRec.mimeType || "audio/webm" });
-      if (blob.size > 140000) { setStatus(t("voiceTooLong")); return; }
+      if (blob.size > 60000) { setStatus(t("voiceTooLong")); return; }
       var dataUrl = await new Promise(function (res) {
         var r = new FileReader(); r.onload = function () { res(r.result); }; r.readAsDataURL(blob);
       });
@@ -7721,7 +7721,7 @@ $("voiceBtn").onclick = async function () {
     voiceRec.start();
     $("voiceBtn").classList.add("recording");
     $("voiceBtn").innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
-    setTimeout(function () { if (voiceRec && voiceRec.state === "recording") voiceRec.stop(); }, 60000);
+    setTimeout(function () { if (voiceRec && voiceRec.state === "recording") voiceRec.stop(); }, 30000);
   } catch (e) { setStatus(t("voiceUnsupported")); }
 };
 $("chatTarget").addEventListener("change", function () {
