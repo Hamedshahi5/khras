@@ -2921,9 +2921,9 @@ export class CallRoom {
           this.send(ws, { type: "chat-rejected" });
           return;
         }
-        const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 500) : "";
+        const text = typeof msg.text === "string" ? msg.text.trim().slice(0, msg.voice ? 200000 : 500) : "";
         if (!text) return;
-        entry = { from: fresh.id, name: fresh.name, text, plain: true, mid,
+        entry = { from: fresh.id, name: fresh.name, text, plain: true, voice: !!msg.voice, mid,
           ts: Date.now() };
       } else {
         if (msg.text !== undefined || msg.plain) {
@@ -2932,12 +2932,12 @@ export class CallRoom {
         }
         const iv = typeof msg.iv === "string" ? msg.iv : "";
         const ct = typeof msg.ct === "string" ? msg.ct : "";
-        if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{1,2000}$/.test(ct)) return;
+        if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]+$/.test(ct) || ct.length > (msg.voice ? 200000 : 2000)) return;
         if (!Number.isInteger(msg.epoch) || msg.epoch < 0) {
           this.send(ws, { type: "chat-rejected" });
           return;
         }
-        entry = { from: fresh.id, name: fresh.name, iv, ct,
+        entry = { from: fresh.id, name: fresh.name, iv, ct, voice: !!msg.voice,
           epoch: msg.epoch >>> 0, mid, ts: Date.now() };
       }
       const times = this.rateOk(fresh, "chatTimes", 20, 60000);
@@ -2950,8 +2950,8 @@ export class CallRoom {
         if (!sender || !!sender.plain !== !!entry.plain) return;
         if (!(await this.getSettings()).chatOn) return;
         entry.name = sender.name;
-        let history = ((await this.ctx.storage.get("chat")) || [])
-          .concat(entry).slice(-100);
+        let history = entry.voice ? ((await this.ctx.storage.get("chat")) || []) : ((await this.ctx.storage.get("chat")) || [])
+          .concat(entry.voice ? [] : entry).slice(-100);
         const enc = new TextEncoder();
         while (history.length > 1 &&
                enc.encode(JSON.stringify(history)).length > MAX_CHAT_HISTORY_BYTES) {
@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v32";
+const CACHE = "khras-shell-v33";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4519,6 +4519,11 @@ const PAGE = `<!doctype html>
   body.chatonly #chatTargetRow label { display:inline; }
   body.chatonly #chatTarget { height:auto; border:1px solid rgba(255,255,255,.18); background:#181818; color:var(--foam); font-weight:600; text-align:start; }
   body.chatonly #modeTabs button { padding:0 30px; }
+  #chatSend { width:52px; height:52px; flex:none; border-radius:50%; font-size:20px; background:var(--amber); color:var(--amber-ink); }
+  #voiceBtn { width:52px; height:52px; flex:none; border-radius:50%; font-size:21px; background:#1c1c1c; border:1px solid rgba(245,176,65,.5); transition:opacity .2s, transform .2s; }
+  #voiceBtn.recording { background:#3a1512; border-color:var(--red); animation:floaty 1s infinite; }
+  #voiceBtn.hide { opacity:0; transform:scale(.6); pointer-events:none; width:0; margin:0; padding:0; border:0; }
+  .msg audio { width:210px; height:38px; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -4619,7 +4624,8 @@ const PAGE = `<!doctype html>
     </div>
     <div id="chatRow">
       <input id="chatInput" data-i18n-ph="chatPh" placeholder="پیامت رو بنویس…" maxlength="500" autocomplete="off">
-      <button id="chatSend" data-i18n="send">بفرست</button>
+      <button id="voiceBtn" type="button" aria-label="پیام صوتی">🎙️</button>
+      <button id="chatSend" data-i18n-aria="send" aria-label="بفرست">➤</button>
     </div>
   </div>
 </div>
@@ -4710,7 +4716,7 @@ var STRINGS = {
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
     moreShort: "بیشتر", leaveShort: "قطع",
     chat: "چت", reactions: "واکنش", more: "بیشتر", raiseHand: "دست",
-    chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", typing: "داره می‌نویسه…", chatPh: "پیامت رو بنویس…", send: "بفرست",
+    chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", typing: "داره می‌نویسه…", voiceUnsupported: "مرورگرت ضبط صدا رو پشتیبانی نمی‌کنه", voiceTooLong: "ویس خیلی طولانیه؛ کوتاه‌تر ضبط کن", chatPh: "پیامت رو بنویس…", send: "بفرست",
     chatRate: "خیلی تند پیام می‌فرستی؛ یه کم صبر کن.",
     chatTo: "گیرنده", chatEveryone: "همه", dmBadge: "🔒 شخصی",
     dmTo: "شما ← {name}", dmFrom: "{name} ← شما",
@@ -4817,7 +4823,7 @@ var STRINGS = {
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
     moreShort: "More", leaveShort: "Leave",
     chat: "Chat", reactions: "Reactions", more: "More", raiseHand: "Hand",
-    chatEmpty: "No messages yet — send the first one.", typing: "is typing…", chatPh: "Type a message…", send: "Send",
+    chatEmpty: "No messages yet — send the first one.", typing: "is typing…", voiceUnsupported: "Voice recording is not supported", voiceTooLong: "Voice message too long", chatPh: "Type a message…", send: "Send",
     chatRate: "You are sending too fast; wait a moment.",
     chatTo: "To", chatEveryone: "Everyone", dmBadge: "🔒 Private",
     dmTo: "You → {name}", dmFrom: "{name} → you",
@@ -7577,7 +7583,7 @@ function addChat(msg, isHistory, historySeen) {
   list.appendChild(div);
   list.scrollTop = list.scrollHeight;
   decryptChat(msg).then(function (plain) {
-    if (plain !== null) txt.textContent = plain;
+    if (plain !== null && plain.indexOf("VOICE:data:audio") === 0) { var au = document.createElement("audio"); au.controls = true; au.src = plain.slice(6); txt.textContent = ""; txt.appendChild(au); } else if (plain !== null) txt.textContent = plain;
     else {
       // بسته‌ی خراب شناسه را نمی‌سوزاند؛ پیام سالم هم‌شناسه بعداً می‌آید.
       if (seenKey && (msg.dm || epochKeyFor(msg.epoch || 0)))
@@ -7680,6 +7686,44 @@ async function sendChat() {
   // اگر رد شود (chat-off/chat-rate) متن سر جایش می‌ماند.
 }
 $("chatSend").onclick = sendChat;
+$("chatInput").addEventListener("input", function () {
+  $("voiceBtn").classList.toggle("hide", !!$("chatInput").value.trim());
+});
+var voiceRec = null, voiceChunks = [], voiceStream = null;
+$("voiceBtn").onclick = async function () {
+  if (voiceRec && voiceRec.state === "recording") { voiceRec.stop(); return; }
+  if (!navigator.mediaDevices || !window.MediaRecorder) { setStatus(t("voiceUnsupported")); return; }
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    voiceChunks = [];
+    voiceRec = new MediaRecorder(voiceStream);
+    voiceRec.ondataavailable = function (e) { if (e.data.size) voiceChunks.push(e.data); };
+    voiceRec.onstop = async function () {
+      $("voiceBtn").classList.remove("recording");
+      $("voiceBtn").textContent = "🎙️";
+      voiceStream.getTracks().forEach(function (tr) { tr.stop(); });
+      var blob = new Blob(voiceChunks, { type: voiceRec.mimeType || "audio/webm" });
+      if (blob.size > 140000) { setStatus(t("voiceTooLong")); return; }
+      var dataUrl = await new Promise(function (res) {
+        var r = new FileReader(); r.onload = function () { res(r.result); }; r.readAsDataURL(blob);
+      });
+      var mid = newMsgId(), payload = "VOICE:" + dataUrl;
+      if (effectivePlain()) {
+        ws.send(JSON.stringify({ type: "chat", text: payload, mid: mid, voice: true }));
+        return;
+      }
+      var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
+      if (!epochKey) { setStatus(t("chatNoKey")); return; }
+      var sealed = await KhrasEpoch.chatEncrypt(epochKey, currentEpochId, myId, payload, mid);
+      ws.send(JSON.stringify({ type: "chat", mid: mid, voice: true,
+        epoch: sealed.epoch, iv: sealed.iv, ct: sealed.ct }));
+    };
+    voiceRec.start();
+    $("voiceBtn").classList.add("recording");
+    $("voiceBtn").textContent = "⏹️";
+    setTimeout(function () { if (voiceRec && voiceRec.state === "recording") voiceRec.stop(); }, 60000);
+  } catch (e) { setStatus(t("voiceUnsupported")); }
+};
 $("chatTarget").addEventListener("change", function () {
   chatTargetId = $("chatTarget").value || "";
   dmTargetHold = false; // انتخاب صریح کاربر، حتی «همه»، قفل را برمی‌دارد
