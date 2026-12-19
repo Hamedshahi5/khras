@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v31";
+const CACHE = "khras-shell-v32";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4515,6 +4515,10 @@ const PAGE = `<!doctype html>
   body.chatonly #chatTarget { height:38px; border:0; background:rgba(245,176,65,.16); color:var(--amber); font-weight:800; text-align:center; }
   body.chatonly #modeTabs button { padding:0 20px; }
   @media (max-width:430px) { body.chatonly #chatTargetRow { width:82px; } body.chatonly #modeTabs button { padding:0 15px; } }
+  body.chatonly #chatTargetRow { position:static; width:auto; margin:6px 0 0; }
+  body.chatonly #chatTargetRow label { display:inline; }
+  body.chatonly #chatTarget { height:auto; border:1px solid rgba(255,255,255,.18); background:#181818; color:var(--foam); font-weight:600; text-align:start; }
+  body.chatonly #modeTabs button { padding:0 30px; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -8033,7 +8037,6 @@ $("shareBtn").onclick = openShare;
 var __lastTyping = 0; document.addEventListener("input", function (e) { if (e.target && e.target.id === "chatInput" && ws && ws.readyState === 1 && Date.now() - __lastTyping > 2000) { __lastTyping = Date.now(); try { ws.send(JSON.stringify({ type: "typing" })); } catch (err) {} } });
 document.addEventListener("touchstart", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (m) m.__tx = e.touches[0].clientX; }, { passive: true });
 document.addEventListener("touchend", function (e) { var m = e.target.closest && e.target.closest(".msg"); if (!m || m.__tx === undefined) return; var dx = e.changedTouches[0].clientX - m.__tx; if (Math.abs(dx) > 60) { var txt = m.querySelector(".txt"); var inp = $("chatInput"); if (txt && inp && txt.textContent) { inp.value = "«" + txt.textContent.slice(0, 60) + "» "; inp.focus(); } } }, { passive: true });
-try { var __mt = $("modeTabs"), __ctr = $("chatTargetRow"); if (__mt && __ctr && __mt.children[1]) __mt.insertBefore(__ctr, __mt.children[1]); } catch (e) {}
 var callStartedAt = 0; setInterval(function () { var el = $("callTimer"); if (!el) return; if (document.body.classList.contains("incall")) { if (!callStartedAt) callStartedAt = Date.now(); var sec = Math.floor((Date.now()-callStartedAt)/1000); var q = navigator.onLine ? "🟢" : "🔴"; el.textContent = q + " " + String(Math.floor(sec/60)).padStart(2,"0") + ":" + String(sec%60).padStart(2,"0"); } else callStartedAt = 0; }, 1000);
 $("leaveBtn").onclick = function () { if (navigator.vibrate) navigator.vibrate(60); leaving = true; location.reload(); };
 /* --- ورود با تأیید تلگرام --- */
