@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v33";
+const CACHE = "khras-shell-v34";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4498,7 +4498,7 @@ const PAGE = `<!doctype html>
   .msg { animation:msgIn .28s cubic-bezier(.2,.9,.3,1.2); }
   @keyframes msgIn { from { opacity:0; transform:translateY(10px) scale(.97); } }
   #chatEmpty { font-size:15px; }
-  #chatEmpty::before { content:"💬"; display:block; font-size:44px; margin-bottom:10px; animation:floaty 2.6s ease-in-out infinite; }
+  #chatEmpty::before { content:""; display:block; width:54px; height:54px; margin:0 auto 12px; background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5b041' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7.9 20A9 9 0 1 0 4 16.1L2 22Z'/%3E%3C/svg%3E") center/contain no-repeat; animation:floaty 2.6s ease-in-out infinite; }
   @keyframes floaty { 50% { transform:translateY(-7px); } }
   #callTimer { position:fixed; z-index:30; top:calc(14px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:5px 14px; border-radius:999px; background:rgba(10,10,10,.72); border:1px solid rgba(245,176,65,.45); color:var(--amber); font-family:ui-monospace,monospace; font-size:14px; font-weight:700; display:none; }
   body.incall #callTimer { display:block; }
@@ -4519,8 +4519,8 @@ const PAGE = `<!doctype html>
   body.chatonly #chatTargetRow label { display:inline; }
   body.chatonly #chatTarget { height:auto; border:1px solid rgba(255,255,255,.18); background:#181818; color:var(--foam); font-weight:600; text-align:start; }
   body.chatonly #modeTabs button { padding:0 30px; }
-  #chatSend { width:52px; height:52px; flex:none; border-radius:50%; font-size:20px; background:var(--amber); color:var(--amber-ink); }
-  #voiceBtn { width:52px; height:52px; flex:none; border-radius:50%; font-size:21px; background:#1c1c1c; border:1px solid rgba(245,176,65,.5); transition:opacity .2s, transform .2s; }
+  #chatSend { width:52px; height:52px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; background:var(--amber); color:var(--amber-ink); }
+  #voiceBtn { width:52px; height:52px; flex:none; border-radius:50%; color:var(--amber); display:flex; align-items:center; justify-content:center; background:#1c1c1c; border:1px solid rgba(245,176,65,.5); transition:opacity .2s, transform .2s; }
   #voiceBtn.recording { background:#3a1512; border-color:var(--red); animation:floaty 1s infinite; }
   #voiceBtn.hide { opacity:0; transform:scale(.6); pointer-events:none; width:0; margin:0; padding:0; border:0; }
   .msg audio { width:210px; height:38px; }
@@ -4624,8 +4624,8 @@ const PAGE = `<!doctype html>
     </div>
     <div id="chatRow">
       <input id="chatInput" data-i18n-ph="chatPh" placeholder="پیامت رو بنویس…" maxlength="500" autocomplete="off">
-      <button id="voiceBtn" type="button" aria-label="پیام صوتی">🎙️</button>
-      <button id="chatSend" data-i18n-aria="send" aria-label="بفرست">➤</button>
+      <button id="voiceBtn" type="button" aria-label="پیام صوتی"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button>
+      <button id="chatSend" data-i18n-aria="send" aria-label="بفرست"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button>
     </div>
   </div>
 </div>
@@ -7700,7 +7700,7 @@ $("voiceBtn").onclick = async function () {
     voiceRec.ondataavailable = function (e) { if (e.data.size) voiceChunks.push(e.data); };
     voiceRec.onstop = async function () {
       $("voiceBtn").classList.remove("recording");
-      $("voiceBtn").textContent = "🎙️";
+      $("voiceBtn").innerHTML = '<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
       voiceStream.getTracks().forEach(function (tr) { tr.stop(); });
       var blob = new Blob(voiceChunks, { type: voiceRec.mimeType || "audio/webm" });
       if (blob.size > 140000) { setStatus(t("voiceTooLong")); return; }
@@ -7720,7 +7720,7 @@ $("voiceBtn").onclick = async function () {
     };
     voiceRec.start();
     $("voiceBtn").classList.add("recording");
-    $("voiceBtn").textContent = "⏹️";
+    $("voiceBtn").innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
     setTimeout(function () { if (voiceRec && voiceRec.state === "recording") voiceRec.stop(); }, 60000);
   } catch (e) { setStatus(t("voiceUnsupported")); }
 };
