@@ -25,9 +25,11 @@
 > `curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<worker>.workers.dev/telegram/webhook&secret_token=<WEBHOOK_SECRET>"`
 > مدیر با اولین `/start` خودکار تأیید می‌شود.
 
-اتاق تماس صوتی و تصویری گروهیِ خودمان روی Cloudflare — بدون حساب، بدون نصب اپ، فقط با یک لینک. رابط کاربری فارسی و انگلیسی دارد.
+> **توجه:** توضیحات کامل زیر از پروژه‌ی اصلی آمده‌اند؛ هرجا با کادر فورک بالا ناسازگار باشند (مثل ورود بدون حساب، اتاق عمومی، میزبانِ اولین واردشونده یا سقف مصرف)، رفتار نسخه‌ی حامد همان است که در کادر بالا نوشته شده.
 
-این پروژه صفر تا صد با هوش مصنوعی ساخته شده است: طراحی، کد، تست و مستندات.
+اتاق تماس صوتی و تصویری گروهی روی Cloudflare — بدون نصب اپ، با ورود تأییدی تلگرام و لینک یا کد اتاق. رابط کاربری فارسی و انگلیسی دارد. این نسخه فورک توسعه‌یافته‌ی [خراس اصلی ساخته‌ی SPARKY-CR](https://github.com/SPARKY-CR/khras) است.
+
+پروژه‌ی اصلی و توسعه‌ی این فورک با کمک هوش مصنوعی ساخته شده‌اند: طراحی، کد، تست و مستندات.
 
 ### چرا؟
 
@@ -129,7 +131,7 @@ node test/host-settings.mjs https://<your-worker>.workers.dev  # زنده: قو�
 - توکن ورود ۶ ساعت اعتبار دارد، در هدر `Authorization: Bearer` فرستاده می‌شود و تا وقتی در تماس حاضرید با ping دوره‌ای تمدید می‌شود (تماس طولانی وسط راه نمی‌افتد)؛ اعتبار TURN یک ساعت است و هنگام بازسازی اتصال تازه گرفته می‌شود.
 - هدرهای امنیتی: CSP، `frame-ancestors 'none'`، `Referrer-Policy: no-referrer`، `nosniff` و Permissions-Policy محدود به خود سایت.
 - چت فقط به‌صورت متن نمایش داده می‌شود (بدون اجرای HTML) و سقف طول و نرخ دارد.
-- **رمزنگاری سرتاسری (E2EE) پیش‌فرض روشن است؛** دکمه‌اش جلوی چشم در لابی است و میزبان وسط تماس هم از نشان بالای اتاق روشن/خاموشش می‌کند (بقیه فقط وضعیت را می‌بینند). در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۲۰۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود. هر دستگاه یک هویت امضای پایدار دارد: درخواست ورود و توزیع کلید اتاق امضا می‌شوند، اثر انگشت هویت روی کارت تأیید میزبان دیده می‌شود و بعد از تأیید، هویت و کلید هر عضو پین می‌شوند؛ عوض‌شدن هرکدام تأیید تازه می‌خواهد. MLS (RFC 9420) بررسی و اسپایک شد، ولی کتابخانه‌ی مرورگری آماده‌اش (ts-mls) ممیزی امنیتی نشده است، پس تا ممیزی مستقل پیش‌فرض نمی‌شود؛ جزئیات در MLS-RESEARCH.md.
+- **رمزنگاری سرتاسری (E2EE) پیش‌فرض روشن است؛** دکمه‌اش جلوی چشم در لابی است و میزبان وسط تماس هم از نشان بالای اتاق روشن/خاموشش می‌کند (بقیه فقط وضعیت را می‌بینند). در اتاق رمزنگاری‌شده، صدا، تصویر و چت روی گوشی قفل می‌شوند و کلادفلر فقط بسته‌ی قفل‌شده جابه‌جا می‌کند. هر گوشی جفت‌کلید خودش را می‌سازد و کلید خصوصی از گوشی بیرون نمی‌رود. اتاق **خصوصی** یعنی هر تازه‌وارد تأیید میزبان می‌خواهد و کلید اتاق فقط بعد از تأیید، فقط برای گوشی او فرستاده می‌شود؛ اتاق **عمومی** یعنی هرکس لینک یا کد را داشته باشد مستقیم وارد می‌شود و کلید خودکار می‌رسد. نوع اتاق را میزبان هر وقت می‌تواند عوض کند و با خصوصی شدن، کلید می‌چرخد. با هر ورود و خروج هم کلید عوض می‌شود: تازه‌وارد گذشته و رفته آینده را نمی‌خواند. رمز اتاق اختیاری است و فقط هش PBKDF2 نمک‌دارش روی سرور می‌ماند؛ بعد از ۱۰ تلاش اشتباه از یک منبع (یا ۲۰۰ تا در کل اتاق) در ۱۰ دقیقه، رمز اصلاً بررسی نمی‌شود تا پنجره بگذرد، پس حدس‌زدن متوقف می‌شود. هر دستگاه یک هویت امضای پایدار دارد: درخواست ورود و توزیع کلید اتاق امضا می‌شوند، اثر انگشت هویت روی کارت تأیید میزبان دیده می‌شود و بعد از تأیید، هویت و کلید هر عضو پین می‌شوند؛ عوض‌شدن هرکدام تأیید تازه می‌خواهد. MLS (RFC 9420) بررسی و اسپایک شد، ولی کتابخانه‌ی مرورگری آماده‌اش (ts-mls) ممیزی امنیتی نشده است، پس تا ممیزی مستقل پیش‌فرض نمی‌شود؛ جزئیات در سند MLS پروژه‌ی اصلی است.
 - مرورگری که رمزنگاری را پشتیبانی نکند هشدار روشن می‌گیرد و فقط با انتخاب خودش بدون رمزنگاری وارد می‌شود؛ نشان «بدون رمزنگاری سرتاسری» برای همه در اتاق دیده می‌شود و هیچ ورود بی‌صدای بدون قفلی وجود ندارد.
 - مرز صادقانه: اسم‌ها، زمان ورود/خروج و IPها برای کلادفلر دیده می‌شوند. محتوای صدا، تصویر و چت فقط در اتاق رمزنگاری‌شده از کلادفلر پنهان است؛ وقتی میزبان E2EE را خاموش کند، کلادفلر وسط مسیر است و از نظر فنی به محتوای صدا، تصویر و چت دسترسی دارد و متن چت روی سرور خوانا می‌ماند. هر شرکت‌کننده می‌تواند از صفحه‌اش فیلم بگیرد. چون صفحه از سرور می‌آید، اعتماد به کد صفحه همان محدودیت همه‌ی E2EEهای تحت وب است؛ کد متن‌باز است تا بررسی شود.
 
@@ -142,7 +144,7 @@ node test/host-settings.mjs https://<your-worker>.workers.dev  # زنده: قو�
 
 ### الهام و اعتبار
 
-ایده‌ی این پروژه از [meeting.rs](https://github.com/meeting-rs/meeting.rs) الهام گرفته شده است: یک اتاق ملاقات خصوصی WebRTC روی Cloudflare Workers. تماس یک پیاده‌سازی مستقل است (Worker جاوااسکریپتی + Cloudflare Realtime SFU برای تماس گروهی) و هیچ کدی از meeting.rs کپی نشده است. meeting.rs تحت مجوز GPL-3.0 منتشر شده و کد تماس، کار اصلی خودمان و تحت مجوز MIT است.
+این فورک بر پایه‌ی [خراس اصلی ساخته‌ی SPARKY-CR](https://github.com/SPARKY-CR/khras) است و از سازنده‌ی اصلی بابت پروژه‌ی متن‌بازش تشکر می‌کنیم. ایده‌ی پروژه‌ی اصلی از [meeting.rs](https://github.com/meeting-rs/meeting.rs) الهام گرفته شده است: یک اتاق ملاقات خصوصی WebRTC روی Cloudflare Workers؛ هیچ کدی از meeting.rs کپی نشده است. meeting.rs تحت مجوز GPL-3.0 و خراس تحت مجوز MIT منتشر شده‌اند.
 
 ### مجوز
 
@@ -154,9 +156,26 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 
 "Khras" means "conversation" in the Sistani (Zaboli) dialect.
 
-Our own group audio/video call room on Cloudflare — no account, no app install, just a link. The UI is available in Persian and English.
+> **Hamed's fork (Telegram-approved edition):** this version is based on the [original Khras by SPARKY-CR](https://github.com/SPARKY-CR/khras) (MIT) and adds:
+> - Entry only for people approved in the Telegram bot; the admin approves/rejects with bot buttons (`/users`, `/approve <id>`, `/revoke <id>`) and the web session lasts 30 days.
+> - A fixed room owner, real bans by Telegram ID with host unban, and an atomic 8-person cap.
+> - A weighted usage cap based on participants and active video (about 540 GB) with an 80% warning and a hard stop.
+> - Epoch end-to-end encryption for chat and media: each epoch key is exchanged between browsers with ECDH and never reaches the server; a room code alone is enough to join, and the key rotates on every join/leave. Plain (unencrypted) mode is only by explicit user choice and is marked ⚠️ for everyone.
+> - Selectable end-to-end encrypted audio/video; if the browser cannot support it or no key is available, plain mode is shown honestly and encrypted members carry a 🔐 next to their name.
+> - "Call | Chat" tabs at the top: direct entry to room chat without a call and without camera/microphone, with "joined/left the chat" system messages; a chat-only user takes one of the 8 places and uses no SFU egress.
+> - A room-code entry box, a ☰ drawer under the logo (microphone, camera, encryption, room settings), Telegram profile photos in the lobby, and camera/microphone release when the page closes.
+> - One-to-one private messages and encrypted voice messages in chat, a typing indicator, swipe-to-reply, and a dotted voice-player skin.
+> - Tokenless bot mode: when `BOT_TOKEN` is not set, the Worker does not hold the bot token and sends at most one message (the most important one) per Telegram update through the webhook response.
+>
+> **Bot setup:** create a bot in BotFather, put `BOT_USERNAME`, `ADMIN_TELEGRAM_ID` (the admin's numeric Telegram ID) and `APP_URL` in `wrangler.toml`, register the `AUTH_SECRET` and `WEBHOOK_SECRET` secrets with `wrangler secret put` (`BOT_TOKEN` is optional; without it tokenless mode is active), then set the webhook:
+> `curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<worker>.workers.dev/telegram/webhook&secret_token=<WEBHOOK_SECRET>"`
+> The admin is approved automatically on the first `/start`.
+>
+> **Note:** the full description below comes from the original project; wherever it conflicts with the fork box above (such as no-account entry, public rooms, first-entrant host, or the usage cap), Hamed's version behaves as described in the box above.
 
-This project was built from zero to finish entirely by AI: design, code, tests, and documentation.
+A group audio/video call room on Cloudflare — no app install, with Telegram-approved entry and a room link or code. The UI is available in Persian and English. This is a developed fork of the [original Khras by SPARKY-CR](https://github.com/SPARKY-CR/khras).
+
+The original project and this fork's development were built with AI assistance: design, code, tests, and documentation.
 
 ### Why?
 
@@ -258,7 +277,7 @@ The live tests check the page, two clients joining a room, API authentication, I
 - Join tokens last 6 hours, travel in the `Authorization: Bearer` header, and renew via the periodic ping while you stay in the call (long calls do not drop mid-way); TURN credentials last 1 hour and are re-fetched when the connection is rebuilt.
 - Security headers: CSP, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, and a self-only Permissions-Policy.
 - Chat renders as text only (no HTML execution) with length and rate caps.
-- **End-to-end encryption (E2EE) is on by default;** its toggle is prominent in the lobby and the host can switch it mid-call from the room badge (others only see the state). In an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 200 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops. Each device has a persistent signing identity: join requests and room-key distribution are signed, the identity fingerprint shows on the host approval card, and after approval each member's identity and key are pinned; changing either needs fresh approval. MLS (RFC 9420) was researched and spiked, but its ready browser library (ts-mls) has no security audit, so it is not the default until independently audited; see MLS-RESEARCH.md.
+- **End-to-end encryption (E2EE) is on by default;** its toggle is prominent in the lobby and the host can switch it mid-call from the room badge (others only see the state). In an encrypted room, audio, video and chat are locked on the phone and Cloudflare only moves locked packets. Each phone makes its own key pair and the private key never leaves it. A **private** room means every newcomer needs host approval and the room key is sent only after approval, only to their phone; a **public** room means anyone with the link or code joins directly and gets the key automatically. The host can switch the room type anytime; switching to private rotates the key. The key also rotates on every join and leave: newcomers cannot read the past, leavers cannot read the future. The optional room password is stored only as a salted PBKDF2 hash; after 10 wrong attempts from one source (or 200 across the room) within 10 minutes, the password is not checked at all until the window passes, so guessing stops. Each device has a persistent signing identity: join requests and room-key distribution are signed, the identity fingerprint shows on the host approval card, and after approval each member's identity and key are pinned; changing either needs fresh approval. MLS (RFC 9420) was researched and spiked, but its ready browser library (ts-mls) has no security audit, so it is not the default until independently audited; see the MLS research document in the original project.
 - A browser without encryption support gets a clear warning and joins unencrypted only by its own explicit choice; the "no end-to-end encryption" badge is visible to everyone and there is no silent unencrypted path.
 - Honest limits: names, join/leave times and IPs are visible to Cloudflare. Audio, video and chat content is hidden from Cloudflare only in an encrypted room; when the host turns E2EE off, Cloudflare sits in the middle and technically has access to audio, video and chat content, and chat text stays readable on the server. Any participant can record their screen. Because the page comes from the server, trusting the page code is the same limit as every web E2EE; the code is open source so it can be checked.
 
@@ -271,7 +290,7 @@ The live tests check the page, two clients joining a room, API authentication, I
 
 ### Inspiration and credit
 
-This project was inspired by [meeting.rs](https://github.com/meeting-rs/meeting.rs) — the idea of a private WebRTC meeting room on Cloudflare Workers. Khras is an independent implementation (a JavaScript Worker + Cloudflare Realtime SFU for group calls), and no code was copied from meeting.rs. meeting.rs is released under GPL-3.0; the Khras code is our own original work under the MIT license.
+This fork is based on the [original Khras by SPARKY-CR](https://github.com/SPARKY-CR/khras), and we thank the original creator for the open-source project. The original project was inspired by [meeting.rs](https://github.com/meeting-rs/meeting.rs) — the idea of a private WebRTC meeting room on Cloudflare Workers; no code was copied from meeting.rs. meeting.rs is released under GPL-3.0 and Khras under the MIT license.
 
 ### License
 
