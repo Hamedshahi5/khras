@@ -3938,7 +3938,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v36";
+const CACHE = "khras-shell-v37";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4523,7 +4523,7 @@ const PAGE = `<!doctype html>
   #voiceBtn { width:52px; height:52px; flex:none; border-radius:50%; color:var(--amber); display:flex; align-items:center; justify-content:center; background:#1c1c1c; border:1px solid rgba(245,176,65,.5); transition:opacity .2s, transform .2s; }
   #voiceBtn.recording { background:#3a1512; border-color:var(--red); animation:floaty 1s infinite; }
   #voiceBtn.hide { opacity:0; transform:scale(.6); pointer-events:none; width:0; margin:0; padding:0; border:0; }
-  .msg audio { width:210px; height:38px; }
+  .msg audio { width:min(260px,62vw); height:40px; }
   #passwordSheet { z-index:70; }
   #passwordInput, #roomPasswordInput { margin-bottom:10px; }
 </style>
@@ -7588,7 +7588,7 @@ function addChat(msg, isHistory, historySeen) {
         var vkey = parts[3], vi = +parts[1], vn = +parts[2];
         window.__voiceParts = window.__voiceParts || {};
         var store = window.__voiceParts[vkey] = window.__voiceParts[vkey] || { n: vn, got: {}, txt: txt };
-        store.got[vi] = parts.slice(4).join(":");
+        store.got[vi] = parts.slice(4).join(":"); if (vi > 0) div.style.display = "none";
         txt.textContent = "🎙️ …";
         if (Object.keys(store.got).length === vn) {
           var full = "";
@@ -7723,7 +7723,7 @@ $("voiceBtn").onclick = async function () {
         var r = new FileReader(); r.onload = function () { res(r.result); }; r.readAsDataURL(blob);
       });
       var vkey = newMsgId();
-      var chunkSize = 900;
+      var chunkSize = 6000;
       var total = Math.ceil(dataUrl.length / chunkSize);
       var epochKey = currentEpochId !== null ? epochKeys.get(currentEpochId) : null;
       if (!effectivePlain() && !epochKey) { setStatus(t("chatNoKey")); return; }
