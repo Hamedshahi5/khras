@@ -79,11 +79,28 @@ function khrasEpochFactory() {
     return btoa(bin).split("+").join("-").split("/").join("_").split("=").join("");
   }
   function unb64u(str) {
-    var s = String(str).split("-").join("+").split("_").join("/");
+    // سخت‌گیرانه و کانونیک: گونه‌ی غیرکانونیک همان بایت‌هاست ولی رشته‌اش
+    // فرق می‌کند؛ پین/ممنوعیت/ضدبازپخش روی رشته‌اند، پس گونه‌ی دوم نباید
+    // از در دیگری وارد شود (برگرفته از اصلاح امنیتی SPARKY-CR).
+    if (typeof str !== "string" || !/^[A-Za-z0-9_-]*$/.test(str) ||
+        str.length % 4 === 1) throw new Error("b64u");
+    var s = str.split("-").join("+").split("_").join("/");
     while (s.length % 4) s += "=";
     var bin = atob(s), out = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    if (b64u(out) !== str) throw new Error("b64u-noncanonical");
     return out;
+  }
+  function canonicalCoord(text) {
+    if (typeof text !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(text))
+      return false;
+    try { return unb64u(text).length === 32; } catch (e) { return false; }
+  }
+  function validPub(pub) {
+    return !!pub && canonicalCoord(pub.x) && canonicalCoord(pub.y);
+  }
+  function validEpochKey(bytes) {
+    return !!bytes && bytes.length === 32;
   }
   function concat(a, b) {
     var out = new Uint8Array(a.length + b.length);
@@ -103,6 +120,7 @@ function khrasEpochFactory() {
     return { privateKey: pair.privateKey, pub: { x: jwk.x, y: jwk.y } };
   }
   function importPub(pub) {
+    if (!validPub(pub)) throw new Error("pub-noncanonical");
     return crypto.subtle.importKey("jwk",
       { kty: "EC", crv: "P-256", x: pub.x, y: pub.y, ext: true },
       { name: "ECDH", namedCurve: "P-256" }, false, []);
@@ -120,6 +138,7 @@ function khrasEpochFactory() {
       "|" + seq + "|" + (ctx || ""));
   }
   async function wrapEpoch(myPriv, peerPub, epoch, seq, fromId, toId, epochKeyBytes, ctx) {
+    if (!validEpochKey(epochKeyBytes)) throw new Error("epoch-key-length");
     var key = await wrapAesKey(myPriv, peerPub, epoch, seq, fromId, toId, ctx);
     var iv = crypto.getRandomValues(new Uint8Array(12));
     var ct = await crypto.subtle.encrypt(
@@ -139,6 +158,7 @@ function khrasEpochFactory() {
     } catch (e) { return null; }
   }
   function chatKey(epochKeyBytes) {
+    if (!validEpochKey(epochKeyBytes)) throw new Error("epoch-key-length");
     return hkdfKey(epochKeyBytes, "khras-epoch-v2", "khras-chat-v2");
   }
   async function chatEncrypt(epochKeyBytes, epoch, fromId, text, mid) {
@@ -189,6 +209,7 @@ function khrasEpochFactory() {
     } catch (e) { return null; }
   }
   function frameKey(epochKeyBytes, senderId, slot) {
+    if (!validEpochKey(epochKeyBytes)) throw new Error("epoch-key-length");
     return hkdfKey(epochKeyBytes, "khras-epoch-v2",
       "khras-frame-v2|" + senderId + "|" + slot);
   }
@@ -238,8 +259,8 @@ function khrasEpochFactory() {
                data: concat(data.slice(0, clear), pt) };
     } catch (e) { return null; }
   }
-  function pubStr(pub) { return pub && pub.x && pub.y ? pub.x + "." + pub.y : "nopub"; }
-  function capable(m) { return !!(m && m.pub && m.pub.x && m.pub.y && !m.plain); }
+  function pubStr(pub) { return validPub(pub) ? pub.x + "." + pub.y : "nopub"; }
+  function capable(m) { return !!(m && validPub(m.pub) && !m.plain); }
   function distributorOrder(members) {
     var list = (members || []).filter(capable);
     list.sort(function (a, b) {
@@ -275,7 +296,7 @@ function khrasEpochFactory() {
     return b64u(digest.slice(0, 18));
   }
   async function epochKeyHash(epochKeyBytes) {
-    if (!epochKeyBytes) return "nokey";
+    if (!validEpochKey(epochKeyBytes)) return "nokey";
     var digest = new Uint8Array(await crypto.subtle.digest(
       "SHA-256", epochKeyBytes));
     return b64u(digest.slice(0, 18));
@@ -367,13 +388,38 @@ function khrasEpochFactory() {
         if (!Number.isInteger(counter) || counter < 1) return false;
         var st = state.get(key);
         if (!st) return true;
+        if (st.reserved && st.reserved.has(counter)) return false;
         if (counter > st.hi) return true;
         return counter > st.hi - 128 && !st.bits.has(counter);
       },
-      commit: function (key, counter) {
-        if (!this.check(key, counter)) return;
+      // رزرو هم‌زمان پیش از هر await: دو بازکردن هم‌زمان یک فریم هر دو از
+      // ضدبازپخش رد نمی‌شوند. رزرو ناموفق آزاد می‌شود و hi را نمی‌سوزاند
+      // تا فریم دستکاری‌شده با شمارنده‌ی آینده پنجره را مسموم نکند.
+      reserve: function (key, counter) {
+        if (!this.check(key, counter)) return false;
         var st = state.get(key);
-        if (!st) { state.set(key, { hi: counter, bits: new Set([counter]) }); return; }
+        if (!st) {
+          st = { hi: 0, bits: new Set(), reserved: new Set() };
+          state.set(key, st);
+        }
+        if (!st.reserved) st.reserved = new Set();
+        st.reserved.add(counter);
+        return true;
+      },
+      release: function (key, counter) {
+        var st = state.get(key);
+        if (st && st.reserved) st.reserved.delete(counter);
+      },
+      commit: function (key, counter) {
+        var st = state.get(key);
+        var wasReserved = !!(st && st.reserved && st.reserved.has(counter));
+        if (!wasReserved && !this.check(key, counter)) return;
+        if (!st) {
+          state.set(key, { hi: counter, bits: new Set([counter]),
+            reserved: new Set() });
+          return;
+        }
+        if (st.reserved) st.reserved.delete(counter);
         if (counter > st.hi) st.hi = counter;
         st.bits.add(counter);
         st.bits.forEach(function (c) { if (c <= st.hi - 128) st.bits.delete(c); });
@@ -403,6 +449,8 @@ function khrasEpochFactory() {
     membershipSig: membershipSig, verifyCode: verifyCode,
     createReplayGuard: createReplayGuard, createSeenIds: createSeenIds,
     createCounterGuard: createCounterGuard,
+    canonicalCoord: canonicalCoord, validPub: validPub,
+    validEpochKey: validEpochKey,
     MAX_EPOCH_SEQ: MAX_EPOCH_SEQ, MAX_EPOCH_SEQ_JUMP: MAX_EPOCH_SEQ_JUMP
   };
 }
@@ -412,9 +460,20 @@ export const __epochCryptoSrc = EPOCH_CRYPTO_SRC;
 
 // کلید عمومی ECDH فقط به شکل JWK x/y معتبر پذیرفته می‌شود و به uid احرازشده‌ی
 // همان سوکت گره می‌خورد؛ سرور نمی‌تواند uid جعلی کنار کلید بگذارد.
+function canonicalB64u(text, expectedBytes) {
+  if (typeof text !== "string" || !/^[A-Za-z0-9_-]*$/.test(text) ||
+      text.length % 4 === 1) return false;
+  try {
+    const bytes = b64urlDecode(text);
+    return (expectedBytes === undefined || bytes.length === expectedBytes) &&
+      b64urlEncode(bytes) === text;
+  } catch (e) { return false; }
+}
 function sanitizePub(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const ok = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+  // فقط شکل کانونیک مختصات: گونه‌ی غیرکانونیک همان نقطه است ولی رشته‌اش
+  // فرق می‌کند و ممنوعیت/هویت را دور می‌زند (اصلاح SPARKY-CR).
+  const ok = (v) => canonicalB64u(v, 32);
   return ok(raw.x) && ok(raw.y) ? { x: raw.x, y: raw.y } : null;
 }
 // خوش‌فرمت بودن کافی نیست: نقطه باید واقعاً روی منحنی P-256 باشد، وگرنه
@@ -589,10 +648,14 @@ function b64urlEncode(bytes) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function b64urlDecode(str) {
-  const b64 = String(str).replace(/-/g, "+").replace(/_/g, "/") +
-    "=".repeat((4 - (String(str).length % 4)) % 4);
+  if (typeof str !== "string" || !/^[A-Za-z0-9_-]*$/.test(str) ||
+      str.length % 4 === 1) throw new Error("b64u");
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (str.length % 4)) % 4);
   const bin = atob(b64);
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const out = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  if (b64urlEncode(out) !== str) throw new Error("b64u-noncanonical");
+  return out;
 }
 function timingSafeEqual(a, b) {
   const x = new TextEncoder().encode(String(a || ""));
@@ -2993,7 +3056,8 @@ export class CallRoom {
         }
         const iv = typeof msg.iv === "string" ? msg.iv : "";
         const ct = typeof msg.ct === "string" ? msg.ct : "";
-        if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]+$/.test(ct) || ct.length > (msg.voice ? 200000 : 2000)) return;
+        if (!canonicalB64u(iv, 12) || !canonicalB64u(ct) ||
+            ct.length < 23 || ct.length > (msg.voice ? 200000 : 2000)) return;
         if (!Number.isInteger(msg.epoch) || msg.epoch < 0) {
           this.send(ws, { type: "chat-rejected" });
           return;
@@ -3057,8 +3121,8 @@ export class CallRoom {
       const ct = typeof msg.ct === "string" ? msg.ct : "";
       // ویس شخصی تکه‌تکه می‌آید و هر تکه از پیام متنی بزرگ‌تر است؛
       // سقف بزرگ فقط برای تکه‌ی ویس است، متن شخصی همان سقف قبلی را دارد.
-      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]+$/.test(ct) ||
-          ct.length > (msg.voice ? 20000 : 2000)) {
+      if (!canonicalB64u(iv, 12) || !canonicalB64u(ct) ||
+          ct.length < 23 || ct.length > (msg.voice ? 20000 : 2000)) {
         this.send(ws, { type: "dm-unavailable" });
         return;
       }
@@ -3090,7 +3154,10 @@ export class CallRoom {
           msg.seq > (fresh.lastEpochSeq || 0) + MAX_EPOCH_SEQ_JUMP) return;
       const iv = typeof msg.iv === "string" ? msg.iv : "";
       const ct = typeof msg.ct === "string" ? msg.ct : "";
-      if (!/^[A-Za-z0-9_-]{16}$/.test(iv) || !/^[A-Za-z0-9_-]{40,128}$/.test(ct)) return;
+      // کلید دوره دقیقاً ۳۲ بایت + برچسب GCM شانزده‌بایتی = ۶۴ نویسه؛
+      // بسته‌ی کلید کوتاه اصلاً relay نمی‌شود.
+      if (!canonicalB64u(iv, 12) || ct.length !== 64 ||
+          !canonicalB64u(ct, 48)) return;
       const target = this.peers().find((p) => p.att.id === msg.to);
       if (!target || !target.att.pub || target.att.plain) return;
       const rh = typeof msg.rh === "string" &&
@@ -4010,7 +4077,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v44";
+const CACHE = "khras-shell-v45";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4580,7 +4647,12 @@ const PAGE = `<!doctype html>
   @keyframes floaty { 50% { transform:translateY(-7px); } }
   #callTimer { position:fixed; z-index:30; top:calc(14px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:5px 14px; border-radius:999px; background:rgba(10,10,10,.72); border:1px solid rgba(245,176,65,.45); color:var(--amber); font-family:ui-monospace,monospace; font-size:14px; font-weight:700; display:none; }
   body.incall #callTimer { display:block; }
-  @media (prefers-reduced-motion: reduce) { .msg, #chatEmpty::before { animation:none; } }
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  [tabindex]:focus-visible { outline:2.5px solid var(--amber); outline-offset:2px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration:.01ms !important;
+      animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+  }
   #controls { background:rgba(18,18,18,.55); backdrop-filter:blur(14px) saturate(1.4); border-color:rgba(245,176,65,.35); }
   #controls button { background:rgba(255,255,255,.08); }
   #typingLine { color:var(--mist); font-size:12.5px; min-height:18px; text-align:center; }
@@ -4625,10 +4697,10 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <button id="drawerBtn" type="button" data-i18n-aria="drawerLabel" aria-label="تنظیمات">☰</button>
+  <button id="drawerBtn" type="button" data-i18n-aria="drawerLabel" aria-label="تنظیمات" aria-expanded="false" aria-controls="drawer">☰</button>
   <div class="mark" aria-hidden="true"><i></i><i></i><i></i></div>
   <h1><span data-i18n="appName">خراس</span><small data-i18n="tagline">اتاق تماس گروهی خودمون</small></h1>
-  <span id="status">آماده‌ای؟</span>
+  <span id="status" role="status" aria-live="polite">آماده‌ای؟</span>
   <button id="langBtn" type="button" aria-label="Language">EN</button>
 </header>
 <nav id="modeTabs" role="tablist">
@@ -4637,9 +4709,9 @@ const PAGE = `<!doctype html>
 </nav>
 <div id="drawer" hidden>
       <div id="lobbyToggles">
-        <button type="button" id="lobbyMic"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
-        <button type="button" id="lobbyCam"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
-        <button type="button" id="e2eeBtn"><span>🔐</span><span data-i18n="e2eeShort">رمزنگاری</span><span class="st" id="e2eeState"></span></button>
+        <button type="button" id="lobbyMic" aria-pressed="false"><span data-i18n="mic">میکروفون</span><span class="st" id="lobbyMicState"></span></button>
+        <button type="button" id="lobbyCam" aria-pressed="false"><span data-i18n="camera">دوربین</span><span class="st" id="lobbyCamState"></span></button>
+        <button type="button" id="e2eeBtn" aria-pressed="true"><span>🔐</span><span data-i18n="e2eeShort">رمزنگاری</span><span class="st" id="e2eeState"></span></button>
       </div>
       <div id="drawerRow"><button type="button" id="lobbySettingsBtn"><span data-i18n="roomSettings">تنظیمات اتاق</span></button></div>
       <div id="e2eeStatus" style="text-align:center;font-size:12.5px;color:var(--mist)"></div>
@@ -4648,16 +4720,16 @@ const PAGE = `<!doctype html>
   <section id="joinBox">
     <div id="previewWrap"><video id="preview" autoplay playsinline muted></video>
       <div id="previewEmpty"></div>
-      <div id="identityOverlay"><img id="profilePhoto" alt="" hidden><span id="previewAvatar">؟</span><input id="name" data-i18n-ph="namePh" placeholder="اسمت" maxlength="24" autocomplete="name"></div></div>
+      <div id="identityOverlay"><img id="profilePhoto" alt="" hidden><span id="previewAvatar">؟</span><input id="name" data-i18n-ph="namePh" data-i18n-aria="namePh" aria-label="اسمت" placeholder="اسمت" maxlength="24" autocomplete="name"></div></div>
 
     <div id="lobbyBar">
 <button type="button" id="lobbyFlipBtn" class="flipFab" data-i18n-aria="flipCam" aria-label="چرخوندن دوربین"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><circle cx="12" cy="12" r="3"/></svg></button>
       <button class="primary" id="joinBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span data-i18n="joinBtn">ورود به تماس</span></button>
       <div id="roomCodeRow2" style="display:none;gap:9px">
-        <input id="roomCodeInput" data-i18n-ph="roomCodePh" placeholder="کد اتاق دیگه‌ای داری؟" maxlength="200" autocomplete="off" autocapitalize="characters">
+        <input id="roomCodeInput" data-i18n-ph="roomCodePh" data-i18n-aria="roomCodePh" aria-label="کد اتاق دیگه‌ای داری؟" placeholder="کد اتاق دیگه‌ای داری؟" maxlength="200" autocomplete="off" autocapitalize="characters">
         <button type="button" id="roomCodeBtn"><span data-i18n="roomCodeGo">برو به اون اتاق</span></button>
       </div>
-      <p id="roomHint"><button type="button" id="roomCodeToggle"><span data-i18n="roomCodeOther">اتاق دیگه‌ای؟</span></button></p>
+      <p id="roomHint"><button type="button" id="roomCodeToggle" aria-expanded="false" aria-controls="roomCodeRow2"><span data-i18n="roomCodeOther">اتاق دیگه‌ای؟</span></button></p>
     </div>
     <div id="loginBox" hidden>
       <h2 data-i18n="loginTitle">ورود با تلگرام</h2>
@@ -4672,17 +4744,17 @@ const PAGE = `<!doctype html>
   <button id="micBtn" data-i18n-aria="mic" aria-label="میکروفون"><svg class="icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><svg class="icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/></svg><small data-i18n="micShort">صدا</small></button>
   <button id="camBtn" data-i18n-aria="camera" aria-label="دوربین"><svg class="icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><svg class="icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.66 6H14a2 2 0 0 1 2 2v2.34l1 1L22 8v8"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2l10 10Z"/><line x1="2" x2="22" y1="2" y2="22"/></svg><small data-i18n="camShort">دوربین</small></button>
   <button id="chatBtn" data-i18n-aria="chat" aria-label="چت"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><small data-i18n="chatShort">چت</small><span class="unread" id="chatUnread"></span></button>
-  <button id="reactBtn" data-i18n-aria="reactions" aria-label="واکنش"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg><small data-i18n="reactShort">واکنش</small></button>
+  <button id="reactBtn" data-i18n-aria="reactions" aria-label="واکنش" aria-expanded="false" aria-controls="reactBar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg><small data-i18n="reactShort">واکنش</small></button>
   <button id="moreBtn" data-i18n-aria="more" aria-label="بیشتر"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg><small data-i18n="moreShort">بیشتر</small></button>
   <button id="leaveBtn" data-i18n-aria="leave" aria-label="قطع تماس"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/><line x1="2" x2="22" y1="2" y2="22"/></svg><small data-i18n="leaveShort">قطع</small></button>
 </div>
 <div id="reactBar"><div class="inner">
-  <button type="button" data-emoji="❤️" aria-label="love">❤️</button>
-  <button type="button" data-emoji="👍" aria-label="like">👍</button>
-  <button type="button" data-emoji="👏" aria-label="clap">👏</button>
-  <button type="button" data-emoji="😂" aria-label="laugh">😂</button>
-  <button type="button" data-emoji="🎉" aria-label="party">🎉</button>
-  <button type="button" id="handBtn">✋ <span data-i18n="raiseHand">دست</span></button>
+  <button type="button" data-emoji="❤️" data-i18n-aria="reactLove" aria-label="love">❤️</button>
+  <button type="button" data-emoji="👍" data-i18n-aria="reactLike" aria-label="like">👍</button>
+  <button type="button" data-emoji="👏" data-i18n-aria="reactClap" aria-label="clap">👏</button>
+  <button type="button" data-emoji="😂" data-i18n-aria="reactLaugh" aria-label="laugh">😂</button>
+  <button type="button" data-emoji="🎉" data-i18n-aria="reactParty" aria-label="party">🎉</button>
+  <button type="button" id="handBtn" aria-pressed="false">✋ <span data-i18n="raiseHand">دست</span></button>
 </div></div>
 <div id="waiting"><div class="waitingInner"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span><button type="button" id="waitingInviteBtn"><span data-i18n="shareTitle">دعوت به اتاق</span></button></div></div>
 <div id="usageBadge" hidden role="status"></div>
@@ -4694,7 +4766,7 @@ const PAGE = `<!doctype html>
     <div class="handle"></div>
     <h3 data-i18n="shareTitle">دعوت به اتاق</h3>
     <p class="hint" data-i18n="shareHint">کیو‌آر رو اسکن کنن، یا لینک و کد رو بفرست</p>
-    <canvas id="qrCanvas" width="216" height="216"></canvas>
+    <canvas id="qrCanvas" width="216" height="216" role="img" data-i18n-aria="shareTitle" aria-label="دعوت به اتاق"></canvas>
     <div id="shareCode"></div>
     <div class="codeLabel" data-i18n="roomCode">کد اتاق</div>
     <div class="actions">
@@ -4718,8 +4790,8 @@ const PAGE = `<!doctype html>
       <select id="chatTarget" data-i18n-aria="chatTo" aria-label="گیرنده"></select>
     </div>
     <div id="chatRow">
-      <input id="chatInput" data-i18n-ph="chatPh" placeholder="پیامت رو بنویس…" maxlength="500" autocomplete="off">
-      <button id="voiceBtn" type="button" aria-label="پیام صوتی"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button>
+      <input id="chatInput" data-i18n-ph="chatPh" data-i18n-aria="chatPh" aria-label="پیامت رو بنویس…" placeholder="پیامت رو بنویس…" maxlength="500" autocomplete="off">
+      <button id="voiceBtn" type="button" data-i18n-aria="voiceMsg" aria-label="پیام صوتی"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button>
       <button id="chatSend" data-i18n-aria="send" aria-label="بفرست"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button>
     </div>
   </div>
@@ -4732,10 +4804,10 @@ const PAGE = `<!doctype html>
     <p class="hint" id="moreHint"></p>
     <div class="actions">
       <button id="shareBtn"><span data-i18n="share">لینک اتاق</span></button>
-      <button id="screenBtn"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
-      <button id="audioOnlyBtn"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
-      <button id="e2eeCallBtn"><span>🔐 <span data-i18n="e2eeShort">رمزنگاری</span></span><span class="st" id="e2eeCallState"></span></button>
-      <button id="lockBtn" hidden><span class="lockIcon" id="lockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
+      <button id="screenBtn" aria-pressed="false"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
+      <button id="audioOnlyBtn" aria-pressed="false"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
+      <button id="e2eeCallBtn" aria-pressed="true"><span>🔐 <span data-i18n="e2eeShort">رمزنگاری</span></span><span class="st" id="e2eeCallState"></span></button>
+      <button id="lockBtn" hidden aria-pressed="false"><span class="lockIcon" id="lockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="lockState"></span></button>
       <button id="hostSettingsBtn" hidden><span data-i18n="roomSettings">تنظیمات اتاق</span><span class="st" id="hostSettingsState"></span></button>
     </div>
     <div id="verifyCode"></div>
@@ -4753,12 +4825,12 @@ const PAGE = `<!doctype html>
     <h3 data-i18n="roomSettings">تنظیمات اتاق</h3>
     <p class="hint" id="settingsHint"></p>
     <div class="actions">
-      <button id="setLockBtn"><span class="lockIcon" id="setLockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
-      <button id="setChatBtn"><span data-i18n="chatSetting">چت</span><span class="st" id="setChatState"></span></button>
+      <button id="setLockBtn" aria-pressed="false"><span class="lockIcon" id="setLockIcon" aria-hidden="true"></span><span data-i18n="lockRoom">قفل اتاق</span><span class="st" id="setLockState"></span></button>
+      <button id="setChatBtn" aria-pressed="true"><span data-i18n="chatSetting">چت</span><span class="st" id="setChatState"></span></button>
       <div class="stepper"><span data-i18n="maxPeople">حداکثر نفرات</span>
-        <span class="ctl"><button type="button" id="maxMinus" aria-label="-">−</button><b id="maxVal">8</b><button type="button" id="maxPlus" aria-label="+">+</button></span>
+        <span class="ctl"><button type="button" id="maxMinus" data-i18n-aria="maxMinus" aria-label="کم‌کردن حداکثر نفرات">−</button><b id="maxVal">8</b><button type="button" id="maxPlus" data-i18n-aria="maxPlus" aria-label="زیادکردن حداکثر نفرات">+</button></span>
       </div>
-      <input id="roomPasswordInput" type="password" data-i18n-ph="roomPasswordPh"
+      <input id="roomPasswordInput" type="password" data-i18n-ph="roomPasswordPh" data-i18n-aria="roomPasswordPh" aria-label="رمز اتاق (اختیاری)"
              placeholder="رمز اتاق (اختیاری؛ دست‌کم ۸ نویسه؛ خالی یعنی بدون رمز)" maxlength="64"
              autocomplete="new-password">
       <button id="setPasswordBtn"><span data-i18n="setPassword">ذخیره‌ی رمز اتاق</span><span class="st" id="passwordState"></span></button>
@@ -4772,7 +4844,7 @@ const PAGE = `<!doctype html>
     <div class="handle"></div>
     <h3 data-i18n="passwordTitle">🔑 این اتاق رمز داره</h3>
     <p class="hint" id="passwordHint"></p>
-    <input id="passwordInput" type="password" data-i18n-ph="passwordPh"
+    <input id="passwordInput" type="password" data-i18n-ph="passwordPh" data-i18n-aria="passwordPh" aria-label="رمز اتاق"
            placeholder="رمز اتاق رو وارد کن" maxlength="64" autocomplete="current-password">
     <div class="actions">
       <button id="passwordGo" class="amber"><span data-i18n="passwordGo">ورود با رمز</span></button>
@@ -4810,7 +4882,7 @@ var STRINGS = {
     mic: "میکروفون", camera: "دوربین", share: "لینک اتاق", leave: "قطع تماس",
     micShort: "صدا", camShort: "دوربین", chatShort: "چت", reactShort: "واکنش",
     moreShort: "بیشتر", leaveShort: "قطع",
-    chat: "چت", reactions: "واکنش", more: "بیشتر", raiseHand: "دست",
+    chat: "چت", reactions: "واکنش", more: "بیشتر", raiseHand: "دست", reactLove: "قلب", reactLike: "لایک", reactClap: "تشویق", reactLaugh: "خنده", reactParty: "جشن", maxMinus: "کم‌کردن حداکثر نفرات", maxPlus: "زیادکردن حداکثر نفرات", voiceMsg: "پیام صوتی",
     chatEmpty: "هنوز پیامی نیست؛ اولین پیام رو تو بفرست.", typing: "داره می‌نویسه…", voiceUnsupported: "مرورگرت ضبط صدا رو پشتیبانی نمی‌کنه", voiceTooLong: "ویس خیلی طولانیه؛ کوتاه‌تر ضبط کن", chatPh: "پیامت رو بنویس…", send: "بفرست",
     chatRate: "خیلی تند پیام می‌فرستی؛ یه کم صبر کن.",
     chatTo: "گیرنده", chatEveryone: "همه", dmBadge: "🔒 شخصی",
@@ -4821,6 +4893,7 @@ var STRINGS = {
     waiting: "منتظر بقیه‌ایم؛ لینک اتاق رو بفرست",
     inCall: "{n} نفر در تماس", waitingShort: "منتظر بقیه‌ایم؛ لینک رو بفرست",
     connFailed: "اتصال به مرکز تماس برقرار نشد؛ اینترنت رو چک کن و صفحه رو تازه کن.",
+    mediaNotArriving: "صدا و تصویر طرف مقابل نمی‌رسه؛ فیلترشکن رو خاموش کن یا صفحه رو تازه کن.",
     reconnecting: "اتصال قطع شد؛ دارم دوباره وصل می‌شم…", reconnected: "دوباره وصل شدی.",
     peerFailed: "گرفتن صدا و تصویر {name} نشد؛ شاید دوباره تلاش کنیم.",
     camWord: "دوربین", micWord: "میکروفون",
@@ -4917,7 +4990,7 @@ var STRINGS = {
     mic: "Microphone", camera: "Camera", share: "Room link", leave: "Leave call",
     micShort: "Mic", camShort: "Camera", chatShort: "Chat", reactShort: "React",
     moreShort: "More", leaveShort: "Leave",
-    chat: "Chat", reactions: "Reactions", more: "More", raiseHand: "Hand",
+    chat: "Chat", reactions: "Reactions", more: "More", raiseHand: "Hand", reactLove: "Love", reactLike: "Like", reactClap: "Clap", reactLaugh: "Laugh", reactParty: "Celebrate", maxMinus: "Decrease max participants", maxPlus: "Increase max participants", voiceMsg: "Voice message",
     chatEmpty: "No messages yet — send the first one.", typing: "is typing…", voiceUnsupported: "Voice recording is not supported", voiceTooLong: "Voice message too long", chatPh: "Type a message…", send: "Send",
     chatRate: "You are sending too fast; wait a moment.",
     chatTo: "To", chatEveryone: "Everyone", dmBadge: "🔒 Private",
@@ -4928,6 +5001,7 @@ var STRINGS = {
     waiting: "Waiting for the others — send them the room link",
     inCall: "{n} people in the call", waitingShort: "Waiting for the others — send the link",
     connFailed: "Could not connect to the call center; check your internet and refresh the page.",
+    mediaNotArriving: "Their audio and video are not arriving; turn off any VPN or refresh the page.",
     reconnecting: "Connection lost; reconnecting…", reconnected: "You are reconnected.",
     peerFailed: "Could not get {name}'s audio and video; we may try again.",
     camWord: "camera", micWord: "microphone",
@@ -5062,10 +5136,13 @@ function b64urlFromBytes(bytes) {
   return btoa(bin).replace(/\\+/g, "-").replace(/\\\//g, "_").replace(/=+$/, "");
 }
 function bytesFromB64url(str) {
+  if (typeof str !== "string" || !/^[A-Za-z0-9_-]*$/.test(str) ||
+      str.length % 4 === 1) throw new Error("b64u");
   var b64 = str.replace(/-/g, "+").replace(/_/g, "/");
   while (b64.length % 4) b64 += "=";
   var bin = atob(b64), out = new Uint8Array(bin.length);
   for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  if (b64urlFromBytes(out) !== str) throw new Error("b64u-noncanonical");
   return out;
 }
 // مهاجرت از کلید لینک: ورود با کد تنها کافی است و کلید دوره‌ای جای #k= را
@@ -5088,7 +5165,9 @@ var legacyChatKeyPromise = null;
 function getLegacyChatKey() {
   if (!legacyChatKeyStr) return Promise.resolve(null);
   if (!legacyChatKeyPromise) {
-    legacyChatKeyPromise = crypto.subtle.importKey("raw", bytesFromB64url(legacyChatKeyStr),
+    var legacyBytes = bytesFromB64url(legacyChatKeyStr);
+    if (legacyBytes.length !== 32) return Promise.resolve(null);
+    legacyChatKeyPromise = crypto.subtle.importKey("raw", legacyBytes,
       { name: "AES-GCM" }, false, ["decrypt"]).catch(function () { return null; });
   }
   return legacyChatKeyPromise;
@@ -5117,8 +5196,20 @@ $("roomChip").addEventListener("click", function () {
   }
 });
 try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
+function firstGrapheme(text) {
+  var str = String(text || "").trim();
+  if (!str) return "";
+  try {
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      var seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      var first = seg.segment(str)[Symbol.iterator]().next();
+      if (!first.done) return first.value.segment;
+    }
+  } catch (e) {}
+  return Array.from(str)[0] || "";
+}
 function syncAvatar() { var n = cleanName($("name").value, 24);
-  $("previewAvatar").textContent = n ? n[0] : (lang === "en" ? "?" : "؟"); }
+  $("previewAvatar").textContent = n ? firstGrapheme(n) : (lang === "en" ? "?" : "؟"); }
 $("name").addEventListener("input", syncAvatar);
 $("name").addEventListener("keydown", function (e) {
   if (e.key !== "Enter") return;
@@ -5138,7 +5229,7 @@ if ("serviceWorker" in navigator) {
 var ws = null, myId = null, myToken = null, myName = "";
 var localStream = null, localEmpty = null, localVideo = null, localTile = null;
 var screenStream = null, screenTile = null;
-var pc = null, sessionId = null;
+var pc = null, sessionId = null, hasTurnIce = false, iceDisconnectTimer = null;
 var peers = new Map();
 var midOwner = new Map();
 var senders = {};
@@ -5318,7 +5409,7 @@ function makeTile(name, isLocal) {
   tile.className = "tile" + (isLocal ? " local" : "");
   var empty = document.createElement("div"); empty.className = "empty";
   var initial = document.createElement("span");
-  initial.textContent = (name || "؟").trim().charAt(0);
+  initial.textContent = firstGrapheme(name) || "؟";
   empty.appendChild(initial);
   var video = document.createElement("video");
   video.autoplay = true; video.playsInline = true;
@@ -5468,6 +5559,20 @@ setInterval(function () {
     a.tile.classList.toggle("speaking", rms > 0.045); a.tile.style.setProperty("--speak", Math.min(1, rms*6).toFixed(2)); if (rms > 0.09 && peers.size >= 3 && !a.tile.classList.contains("local")) { var g = $("grid"); g.querySelectorAll(".tile.spot").forEach(function (t2) { if (t2 !== a.tile) t2.classList.remove("spot"); }); if (!a.tile.classList.contains("spot")) { a.tile.classList.add("spot"); layout(); } }
   });
 }, 220);
+function playRemoteVideo(video) {
+  if (!video) return;
+  var p = video.play();
+  if (p && p.catch) p.catch(function () {
+    // پخش خودکار روی گوشی ممکن است رد شود؛ با اولین لمس کاربر دوباره
+    // تلاش می‌کنیم تا صدا/تصویرِ رسیده سیاه و ساکت نماند.
+    var retry = function () {
+      document.removeEventListener("pointerdown", retry);
+      var p2 = video.play();
+      if (p2 && p2.catch) p2.catch(function () {});
+    };
+    document.addEventListener("pointerdown", retry);
+  });
+}
 function waitIceGathering() {
   if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise(function (resolve) {
@@ -5482,14 +5587,20 @@ function waitIceGathering() {
     };
     var check = function () { if (pc && pc.iceGatheringState === "complete") done(); };
     var onCand = function (e) {
-      // به محض رسیدن کاندیدای عمومی/رله، کمی صبر و بعد ادامه؛ منتظر کامل شدن نمی‌مانیم.
-      if (e.candidate && / typ (srflx|relay) /.test(e.candidate.candidate)) {
+      if (!e.candidate) return;
+      // trickle نداریم؛ هر کاندیدایی که در SDP نباشد برای همیشه از دست
+      // می‌رود. وقتی TURN داریم، پیشنهاد/پاسخ فقط بعد از رسیدن کاندیدای
+      // relay فرستاده می‌شود؛ وگرنه روی شبکه‌ی فیلتر/CGNAT مسیر srflx
+      // می‌میرد و هیچ راه جایگزینی در SDP نیست و صدا/تصویر نمی‌رسد.
+      if (/ typ relay /.test(e.candidate.candidate)) {
+        setTimeout(done, 300);
+      } else if (!hasTurnIce && / typ srflx /.test(e.candidate.candidate)) {
         setTimeout(done, 400);
       }
     };
     pc.addEventListener("icegatheringstatechange", check);
     pc.addEventListener("icecandidate", onCand);
-    setTimeout(done, 4000);
+    setTimeout(done, hasTurnIce ? 6000 : 4000);
   });
 }
 
@@ -5584,6 +5695,7 @@ function syncE2ee() {
   var plain = effectivePlain();
   var lobbyReady = !joinedRoom && !plain && !e2eeBroken();
   btn.classList.toggle("active", e2eeActive() || lobbyReady);
+  btn.setAttribute("aria-pressed", !plain ? "true" : "false");
   $("e2eeState").textContent = (e2eeActive() || lobbyReady) ? t("on") : t("off");
   // «تأیید شد» فقط بعد از تأیید صریح کاربر؛ پیش از آن برچسب خنثی است.
   $("e2eeStatus").textContent = plain ? t("plainSelfNote")
@@ -5597,6 +5709,7 @@ function syncE2ee() {
   if (callState) {
     callState.textContent = (e2eeActive() || lobbyReady) ? t("on") : t("off");
     $("e2eeCallBtn").classList.toggle("active", e2eeActive() || lobbyReady);
+    $("e2eeCallBtn").setAttribute("aria-pressed", !plain ? "true" : "false");
   }
   syncWorkerLocks();
 }
@@ -5816,6 +5929,9 @@ function pruneEpochs() {
     { type: "epochs-keep", keep: Array.from(keep) });
 }
 function setEpoch(epochId, keyBytes, meta) {
+  // کلید دوره دقیقاً ۳۲ بایت؛ کلید کوتاه/خالی دوره‌ی جاری را عوض نمی‌کند.
+  if (!KhrasEpoch.validEpochKey(keyBytes)) return false;
+  keyBytes = new Uint8Array(keyBytes); // جهش آرایه‌ی صدا‌زننده کلید را عوض نمی‌کند
   var next = epochId >>> 0;
   if (currentEpochId !== null && currentEpochId !== next &&
       epochKeys.has(currentEpochId)) {
@@ -5844,6 +5960,7 @@ function setEpoch(epochId, keyBytes, meta) {
   if (e2eeWorker) e2eeWorker.postMessage({
     type: "epoch", epoch: currentEpochId, key: KhrasEpoch.b64u(keyBytes) });
   syncE2ee(); sendState(); retryLockedChat(); updateVerifyCode();
+  return true;
 }
 function dropEpochs() {
   epochGeneration += 1;
@@ -6099,7 +6216,9 @@ async function e2eeInit() {
       "async function getFrameKey(epoch,senderId,slot){",
       "  var ck=epoch+'|'+senderId+'|'+slot;",
       "  if(!keyCache.has(ck)){ var raw=epochs.get(epoch); if(!raw) return null;",
-      "    keyCache.set(ck,KhrasEpoch.frameKey(raw,senderId,slot)); }",
+      "    var pending=KhrasEpoch.frameKey(raw,senderId,slot);",
+      "    pending.catch(function(){ if(keyCache.get(ck)===pending) keyCache.delete(ck); });",
+      "    keyCache.set(ck,pending); }",
       "  return keyCache.get(ck); }",
       "async function enc(frame,controller,opt){",
       "  if(plainSelf){ controller.enqueue(frame); return; }",
@@ -6120,18 +6239,23 @@ async function e2eeInit() {
       "  if(parsed.epoch!==currentEpoch&&parsed.epoch!==prevEpoch) return;",
       "  if(!epochs.has(parsed.epoch)) return;",
       "  var gk=parsed.epoch+'|'+opt.senderId+'|'+opt.slot;",
-      "  if(!frameGuard.check(gk,parsed.counter)) return; // بازپخش/شمارنده‌ی کهنه",
+      "  if(!frameGuard.reserve(gk,parsed.counter)) return; // بازپخش/شمارنده‌ی کهنه/هم‌زمان",
       "  try{ var key=await getFrameKey(parsed.epoch,opt.senderId,opt.slot);",
-      "    if(!key) return;",
+      "    if(!key){ frameGuard.release(gk,parsed.counter); return; }",
       "    var res=await KhrasEpoch.frameDecrypt(key,data);",
-      "    if(!res) return;",
+      "    if(!res){ frameGuard.release(gk,parsed.counter); return; }",
       "    frameGuard.commit(gk,parsed.counter);",
       "    frame.data=res.data.buffer; controller.enqueue(frame);",
-      "  }catch(e){} }",
+      "  }catch(e){ frameGuard.release(gk,parsed.counter); } }",
       "self.onmessage=function(e){ var m=e.data||{};",
-      "  if(m.type==='epoch'){ if(currentEpoch!==null&&currentEpoch!==(m.epoch>>>0)) prevEpoch=currentEpoch;",
-      "    epochs.set(m.epoch>>>0,KhrasEpoch.unb64u(m.key));",
-      "    currentEpoch=m.epoch>>>0; }",
+      "  if(m.type==='epoch'){ var ek=null; try{ ek=KhrasEpoch.unb64u(m.key); }catch(e){}",
+      "    if(!KhrasEpoch.validEpochKey(ek)) return;",
+      "    var eid=m.epoch>>>0, oldKey=epochs.get(eid);",
+      "    var sameKey=!!oldKey&&oldKey.length===ek.length&&oldKey.every(function(b,i){return b===ek[i];});",
+      "    if(oldKey&&!sameKey){ frameGuard.forgetEpoch(eid);",
+      "      keyCache.forEach(function(cv,ck){ if(ck.indexOf(eid+'|')===0) keyCache.delete(ck); }); }",
+      "    if(currentEpoch!==null&&currentEpoch!==eid) prevEpoch=currentEpoch;",
+      "    epochs.set(eid,ek); currentEpoch=eid; }",
       "  else if(m.type==='epochs-keep'){ var keep=new Set(m.keep||[]);",
       "    epochs.forEach(function(v,k){ if(!keep.has(k)){ epochs.delete(k);",
       "      frameGuard.forgetEpoch(k);",
@@ -6326,6 +6450,10 @@ async function startSfu(existingPeers) {
   // قانون حریم لابی: تا ورود به اتاق کامل نشده، هیچ session/trackی ساخته یا اعلام نمی‌شود.
   if (!joinedRoom) throw new Error("not-joined");
   var ice = await api("/api/ice");
+  hasTurnIce = (ice.iceServers || []).some(function (srv) {
+    var urls = Array.isArray(srv.urls) ? srv.urls : [srv.urls];
+    return urls.some(function (u) { return /^turns?:/.test(String(u || "")); });
+  });
   await e2eeInit();
   pc = new RTCPeerConnection({ iceServers: ice.iceServers, bundlePolicy: "max-bundle" });
   senders = {};
@@ -6339,6 +6467,10 @@ async function startSfu(existingPeers) {
     if (!receiverOk) e.track.enabled = false;
     var entry = owner && peers.get(owner.id);
     if (!entry) { e.track.enabled = false; return; }
+    e.track.onunmute = function () {
+      playRemoteVideo(owner.slot === "screen" && entry.screenTile
+        ? entry.screenTile.video : entry.video);
+    };
     if (owner.slot === "screen") {
       if (!entry.screenTile) {
         var ui = makeTile(displayNameFor(owner.id) + " · " +
@@ -6348,7 +6480,7 @@ async function startSfu(existingPeers) {
         ui.empty.style.display = "none";
       }
       entry.screenStream.addTrack(e.track);
-      entry.screenTile.video.play().catch(function () {});
+      playRemoteVideo(entry.screenTile.video);
     } else {
       entry.stream.addTrack(e.track);
       if (e.track.kind === "video") {
@@ -6357,30 +6489,57 @@ async function startSfu(existingPeers) {
       }
       if (e.track.kind === "audio") watchAudio(entry.stream, entry.tile);
       entry.dot.className = "dot on";
-      entry.video.play().catch(function () {});
+      playRemoteVideo(entry.video);
     }
     layout();
   };
   pc.onconnectionstatechange = function () {
     if (!pc) return;
     var s = pc.connectionState;
-    if (s === "connected") updateCount();
+    if (s === "connected") {
+      clearTimeout(iceDisconnectTimer); iceDisconnectTimer = null;
+      updateCount();
+      // تشخیص رسانه‌ی نرسیده: وصل‌ایم و نفر دیگری هست ولی هیچ بایت
+      // ورودی نمی‌آید؛ به‌جای سکوت، روشن به کاربر می‌گوییم.
+      var selfPc = pc;
+      setTimeout(function () {
+        if (pc !== selfPc || pc.connectionState !== "connected" || !peers.size) return;
+        pc.getStats().then(function (stats) {
+          var inbound = 0;
+          stats.forEach(function (st) {
+            if (st.type === "inbound-rtp") inbound += st.bytesReceived || 0;
+          });
+          if (!inbound && peers.size) setStatus(t("mediaNotArriving"));
+        }).catch(function () {});
+      }, 15000);
+    }
+    var rebuild = function () {
+      if (leaving || !ws || ws.readyState !== 1) return;
+      var current = Array.from(peers.values()).map(function (e) {
+        return { id: e.id, name: e.name, sessionId: e.sessionId, tracks: e.tracks };
+      });
+      peers.forEach(function (e) { e.subscribed.clear(); });
+      videoPublished = false;
+      try { pc.close(); } catch (e) {}
+      enqueue(function () { return startSfu(current); })
+        .catch(function () {
+          setStatus(t(e2eeBroken() ? "e2eeFailed" : "sfuFailed"));
+        });
+    };
     if (s === "failed") {
       setStatus(t("connFailed"));
-      if (!leaving && ws && ws.readyState === 1) {
-        var current = Array.from(peers.values()).map(function (e) {
-          return { id: e.id, name: e.name, sessionId: e.sessionId, tracks: e.tracks };
-        });
-        peers.forEach(function (e) { e.subscribed.clear(); });
-        videoPublished = false;
-        try { pc.close(); } catch (e) {}
-        enqueue(function () { return startSfu(current); })
-          .catch(function () {
-            setStatus(t(e2eeBroken() ? "e2eeFailed" : "sfuFailed"));
-          });
-      }
+      rebuild();
     }
-    if (s === "disconnected") setStatus(t("reconnecting"));
+    if (s === "disconnected") {
+      setStatus(t("reconnecting"));
+      // روی گوشی disconnected گاهی هیچ‌وقت به failed نمی‌رسد و رسانه
+      // برای همیشه می‌خوابد؛ بعد از ۸ ثانیه اتصال را از نو می‌سازیم.
+      clearTimeout(iceDisconnectTimer);
+      var selfPc2 = pc;
+      iceDisconnectTimer = setTimeout(function () {
+        if (pc === selfPc2 && pc.connectionState === "disconnected") rebuild();
+      }, 8000);
+    }
   };
   var session = await api("/api/session");
   sessionId = session.sessionId;
@@ -6513,6 +6672,7 @@ async function subscribeTo(peer) {
         sessionDescription: { type: "answer", sdp: pc.localDescription.sdp },
       });
     }
+    entry.retryCount = 0; // موفقیت، سقف تلاش‌های بعدی را نمی‌سوزاند
   } catch (e) {
     fresh.forEach(function (x) { entry.subscribed.delete(x.trackName); });
     entry.dot.className = "dot off";
@@ -6590,12 +6750,15 @@ function syncMore() {
   var sb = $("screenBtn"), ab = $("audioOnlyBtn"), lb = $("lockBtn");
   if (!sb) return;
   sb.classList.toggle("active", !!screenStream);
+  sb.setAttribute("aria-pressed", screenStream ? "true" : "false");
   $("screenState").textContent = screenStream ? t("on") : t("off");
   sb.querySelector("span").textContent = screenStream ? t("screenStop") : t("screenShare");
   ab.classList.toggle("active", audioOnly);
+  ab.setAttribute("aria-pressed", audioOnly ? "true" : "false");
   $("audioOnlyState").textContent = audioOnly ? t("on") : t("off");
   lb.hidden = !isHost;
   lb.classList.toggle("active", roomLocked);
+  lb.setAttribute("aria-pressed", roomLocked ? "true" : "false");
   $("lockState").textContent = roomLocked ? t("on") : t("off");
   $("lockIcon").innerHTML = lockIconSvg(roomLocked);
   $("hostSettingsBtn").hidden = !isHost;
@@ -6628,9 +6791,11 @@ function syncSettingsSheet() {
   $("settingsHint").textContent =
     t(settingsMode === "room" ? "settingsHintHost" : "settingsHintLobby");
   $("setLockBtn").classList.toggle("active", s.locked);
+  $("setLockBtn").setAttribute("aria-pressed", s.locked ? "true" : "false");
   $("setLockState").textContent = s.locked ? t("on") : t("off");
   $("setLockIcon").innerHTML = lockIconSvg(s.locked);
   $("setChatBtn").classList.toggle("active", s.chatOn);
+  $("setChatBtn").setAttribute("aria-pressed", s.chatOn ? "true" : "false");
   $("setChatState").textContent = s.chatOn ? t("on") : t("off");
   $("maxVal").textContent = s.maxPeers;
   var hasPw = settingsMode === "room" ? !!s.hasPassword
@@ -6852,6 +7017,7 @@ function returnToLobby(message, needLogin) {
   clearChatList();
   handUp = false;
   $("handBtn").classList.remove("active");
+  $("handBtn").setAttribute("aria-pressed", "false");
   $("reactBar").classList.remove("show");
   $("waiting").style.display = "none";
   document.body.classList.remove("waiting");
@@ -7142,8 +7308,10 @@ function connectWs(isReconnect) {
 }
 function syncLobby() {
   $("lobbyMic").classList.toggle("active", lobbyMicOn);
+  $("lobbyMic").setAttribute("aria-pressed", lobbyMicOn ? "true" : "false");
   $("lobbyMicState").textContent = lobbyMicOn ? t("on") : t("off");
   $("lobbyCam").classList.toggle("active", lobbyCamOn);
+  $("lobbyCam").setAttribute("aria-pressed", lobbyCamOn ? "true" : "false");
   $("lobbyCamState").textContent = lobbyCamOn ? t("on") : t("off");
   var v = track("video");
   var showPreview = !!(lobbyCamOn && v && v.readyState === "live" && v.enabled);
@@ -8014,7 +8182,10 @@ function showReaction(fromId, emoji) {
   tile.appendChild(span);
   setTimeout(function () { span.remove(); }, 2500);
 }
-$("reactBtn").onclick = function () { $("reactBar").classList.toggle("show"); };
+$("reactBtn").onclick = function () {
+  var open = $("reactBar").classList.toggle("show");
+  $("reactBtn").setAttribute("aria-expanded", open ? "true" : "false");
+};
 document.querySelectorAll("#reactBar [data-emoji]").forEach(function (btn) {
   btn.onclick = function () {
     if (ws && ws.readyState === 1) {
@@ -8025,9 +8196,11 @@ document.querySelectorAll("#reactBar [data-emoji]").forEach(function (btn) {
 $("handBtn").onclick = function () {
   handUp = !handUp;
   $("handBtn").classList.toggle("active", handUp);
+  $("handBtn").setAttribute("aria-pressed", handUp ? "true" : "false");
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "hand", up: handUp }));
 };
-$("moreBtn").onclick = function () { syncMore(); renderPeople(); $("moreSheet").hidden = false; };
+$("moreBtn").onclick = function () { syncMore(); renderPeople(); $("moreSheet").hidden = false;
+  $("closeMoreBtn").focus(); };
 $("moreBackdrop").onclick = function () { $("moreSheet").hidden = true; };
 $("closeMoreBtn").onclick = function () { $("moreSheet").hidden = true; };
 $("lockBtn").onclick = function () {
@@ -8036,11 +8209,13 @@ $("lockBtn").onclick = function () {
 $("lobbySettingsBtn").onclick = function () {
   if (document.body.classList.contains("incall")) return;
   settingsMode = "lobby"; syncSettingsSheet(); $("settingsSheet").hidden = false;
+  $("closeSettingsBtn").focus();
 };
 $("hostSettingsBtn").onclick = function () {
   if (!isHost) return;
   settingsMode = "room"; syncSettingsSheet();
   $("moreSheet").hidden = true; $("settingsSheet").hidden = false;
+  $("closeSettingsBtn").focus();
 };
 $("settingsBackdrop").onclick = function () { $("settingsSheet").hidden = true; };
 $("closeSettingsBtn").onclick = function () { $("settingsSheet").hidden = true; };
@@ -8058,8 +8233,15 @@ $("maxPlus").onclick = function () {
 };
 $("setPasswordBtn").onclick = function () {
   var value = $("roomPasswordInput").value;
-  if (value && value.length < 8) { setStatus(t("passwordTooShort")); return; }
-  if (value.length > 64) { setStatus(t("passwordTooLong")); return; }
+  if (value && value.length < 8) {
+    $("roomPasswordInput").setAttribute("aria-invalid", "true");
+    setStatus(t("passwordTooShort")); return;
+  }
+  if (value.length > 64) {
+    $("roomPasswordInput").setAttribute("aria-invalid", "true");
+    setStatus(t("passwordTooLong")); return;
+  }
+  $("roomPasswordInput").removeAttribute("aria-invalid");
   lobbyPassword = value;
   $("roomPasswordInput").value = "";
   if (settingsMode === "room") {
@@ -8303,6 +8485,7 @@ function openShare() {
   $("nativeShareBtn").hidden = !navigator.share;
   drawQr(roomLink());
   $("shareSheet").hidden = false;
+  $("closeShareBtn").focus();
 }
 function closeShare() { $("shareSheet").hidden = true; }
 $("shareBackdrop").onclick = closeShare;
@@ -8313,7 +8496,32 @@ document.addEventListener("keydown", function (e) {
     $("moreSheet").hidden = true;
     if (!$("passwordSheet").hidden) { $("passwordCancel").click(); }
     $("settingsSheet").hidden = true; $("drawer").hidden = true;
+    $("drawerBtn").setAttribute("aria-expanded", "false");
     $("reactBar").classList.remove("show");
+    $("reactBtn").setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (e.key !== "Tab") return;
+  // فوکوس داخل شیت باز می‌ماند؛ چتِ حالت چت‌تنها رابط اصلی است، نه مودال.
+  var wraps = Array.prototype.slice.call(
+    document.querySelectorAll(".sheetWrap:not([hidden])")).filter(function (w) {
+      return !(chatOnly && w.id === "chatSheet");
+    });
+  var open = wraps[wraps.length - 1];
+  if (!open) return;
+  var items = Array.prototype.slice.call(open.querySelectorAll(
+    "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]"))
+    .filter(function (el) {
+      return el.offsetParent !== null || el.getClientRects().length;
+    });
+  if (!items.length) return;
+  var first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault(); last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault(); first.focus();
+  } else if (!open.contains(document.activeElement)) {
+    e.preventDefault(); first.focus();
   }
 });
 $("copyLinkBtn").onclick = function () { copyText(roomLink(), t("copied")); };
@@ -8480,10 +8688,14 @@ window.addEventListener("beforeunload", releaseMedia);
 $("drawerBtn").onclick = function () {
   if (document.body.classList.contains("incall")) return;
   $("drawer").hidden = !$("drawer").hidden;
+  $("drawerBtn").setAttribute("aria-expanded",
+    $("drawer").hidden ? "false" : "true");
 };
 $("roomCodeToggle").onclick = function () {
   var row = $("roomCodeRow2");
   row.style.display = row.style.display === "none" ? "flex" : "none";
+  $("roomCodeToggle").setAttribute("aria-expanded",
+    row.style.display === "flex" ? "true" : "false");
   if (row.style.display === "flex") $("roomCodeInput").focus();
 };
 async function toggleE2ee() {
