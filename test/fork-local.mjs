@@ -214,7 +214,7 @@ assert.ok(welcome && welcome.host === true && welcome.ownerUid === "111");
 
 // 6) encrypted chat: server stores/broadcasts ciphertext only
 const iv = "AAAAAAAAAAAAAAAA"; // 12 zero bytes, base64url
-const ct = "Y2lwaGVydGV4dA";   // opaque ciphertext placeholder
+const ct = "Y2lwaGVydGV4dC1jaXBoZXJ0ZXh0IQ"; // 22-byte opaque ciphertext placeholder (>=17B GCM min)
 await adminJoin.send({ type: "chat", epoch: 1, iv, ct, mid: "mid-admin-01" });
 const chatMsg = adminJoin.pair.server.sent.find((m) => m.type === "chat");
 assert.equal(chatMsg.ct, ct);
@@ -588,7 +588,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(!page.includes("\0"), "page has no NUL");
   assert.ok(page.includes('id="verifyCode"'), "verify code in more menu");
   assert.ok(page.includes("khrasEpochFactory"), "epoch crypto embedded");
-  assert.ok(page.includes("khras-shell-v44") === false, "cache version in SW only");
+  assert.ok(page.includes("khras-shell-v45") === false, "cache version in SW only");
   assert.ok(page.includes('id="usageBadge"'), "usage badge in page");
   assert.ok(page.includes('id="passwordSheet"'), "password sheet in page");
   assert.ok(page.includes('id="roomPasswordInput"'), "room password setting in page");
@@ -596,7 +596,7 @@ assert.ok(!offGuest.pair.server.sent.some((m) => m.type === "welcome"));
   assert.ok(page.includes("dmEncrypt"), "pairwise DM crypto embedded");
   assert.ok(page.includes("function cleanName"), "client name cleaning present");
   const sw = await (await call("/sw.js")).text();
-  assert.ok(sw.includes("khras-shell-v44"), "service worker cache bumped");
+  assert.ok(sw.includes("khras-shell-v45"), "service worker cache bumped");
   const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map((m) => m[1]).filter((src) => src.includes("khrasEpochFactory"));
   assert.equal(scripts.length, 1);
