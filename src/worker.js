@@ -502,16 +502,63 @@ function sanitizeSettings(raw, base) {
   return s;
 }
 
+// سوروگیت تنها (نیمه‌ی ایموجی) حذف می‌شود تا متن خراب به بقیه نرسد.
+// (برگرفته از سخت‌سازی آپ‌استریم SPARKY-CR در d6e5866، سازگار با فورک.)
+function stripLoneSurrogates(text) {
+  return String(text).replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+}
+// برش روی خوشه‌ی گرافمی: سقف روی واحدهای دیداری است و خوشه (حرف+اعراب،
+// ایموجی ZWJ) هیچ‌وقت وسطش بریده نمی‌شود؛ سقف نویسه هم جلوی خوشه‌ی
+// پراعرابِ بی‌نهایت را می‌گیرد.
+function truncateGraphemes(text, maxUnits, maxCodePoints) {
+  let segments;
+  try {
+    segments = [...new Intl.Segmenter(undefined, { granularity: "grapheme" })
+      .segment(text)].map((x) => x.segment);
+  } catch (e) { segments = [...text]; }
+  let out = "", units = 0, codePoints = 0;
+  for (const seg of segments) {
+    const cps = [...seg];
+    const weight = Math.max(1, cps.filter((c) =>
+      !/[\p{M}\u200c\u200d\ufe0e\ufe0f\u{1F3FB}-\u{1F3FF}]/u.test(c)).length);
+    if (units + weight > maxUnits || codePoints + cps.length > maxCodePoints) break;
+    out += seg; units += weight; codePoints += cps.length;
+  }
+  return out;
+}
 // نام نمایشی: نویسه‌های کنترلی و جهت‌دهنده‌های نامرئی (bidi) حذف می‌شوند تا
-// اسم نتواند رابط بقیه را جابه‌جا یا جعل کند. کلاینت هم همین پاک‌سازی را دارد.
+// اسم نتواند رابط بقیه را جابه‌جا یا جعل کند. نام فقط‌نامرئی هم خالی است
+// (صدا زننده Guest می‌گذارد). کلاینت هم همین پاک‌سازی را دارد.
 function cleanName(raw, maxLen) {
-  const cleaned = String(raw || "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
-    .replace(/\s+/g, " ").trim().slice(0, maxLen || 24).trim();
-  return cleaned;
+  if (typeof raw !== "string") return "";
+  const max = maxLen || 24;
+  const cleaned = truncateGraphemes(stripLoneSurrogates(raw)
+    .replace(/\s+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u2800\ufeff\uffa0\u{E0000}-\u{E007F}]/gu, "")
+    .trim(), max, max * 4)
+    .trim().replace(/[\u200c\u200d]+$/g, "").trim();
+  return cleaned.replace(/[\s\u200c\u200d\p{M}\p{Cf}]/gu, "") ? cleaned : "";
+}
+// متن چت ساده هم مثل نام از نویسه‌ی کنترلی/جهت‌دهنده‌ی نامرئی پاک می‌شود
+// (خط تازه/تب می‌ماند) و روی خوشه‌ی گرافمی بریده می‌شود.
+function cleanChatText(raw) {
+  if (typeof raw !== "string") return "";
+  return truncateGraphemes(stripLoneSurrogates(raw)
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/gu, ""),
+    500, 2000).trim();
 }
 function isPlainObject(v) {
   return !!v && typeof v === "object" && !Array.isArray(v);
+}
+// وضعیت ذخیره‌شده‌ی خراب/کهنه نباید اتاق را برای همیشه بشکند: تاریخچه‌ی
+// چت فقط وقتی آرایه‌ی ورودی‌های سالم است خوانده می‌شود.
+// (برگرفته از سخت‌سازی آپ‌استریم SPARKY-CR در d6e5866.)
+function sanitizeChatHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((h) => isPlainObject(h) && typeof h.from === "string" &&
+    (typeof h.text === "string" ||
+     (typeof h.iv === "string" && typeof h.ct === "string"))).slice(-100);
 }
 // Origin اگر آمده باشد باید میزبان خود درخواست (دامنه‌ی workers.dev فعلی) یا
 // میزبان APP_URL باشد؛ نبودنش یعنی مشتری غیرمرورگری و به‌تنهایی رد نمی‌شود.
@@ -536,11 +583,35 @@ async function readJsonBody(request, maxBytes) {
   const declared = Number(request.headers.get("Content-Length") || 0);
   if (declared > maxBytes) return { ok: false, status: 413, error: "body-too-large" };
   let text;
-  try { text = await request.text(); } catch (e) {
+  try {
+    // بدنه‌ی chunked بدون Content-Length هم حین خواندن سقف دارد، نه بعد از
+    // بافر شدن کاملش. (برگرفته از سخت‌سازی آپ‌استریم SPARKY-CR در d6e5866.)
+    if (request.body && typeof request.body.getReader === "function") {
+      const reader = request.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch (e) {}
+          return { ok: false, status: 413, error: "body-too-large" };
+        }
+        chunks.push(value);
+      }
+      const buf = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+      text = new TextDecoder().decode(buf);
+    } else {
+      text = await request.text();
+      if (new TextEncoder().encode(text).length > maxBytes) {
+        return { ok: false, status: 413, error: "body-too-large" };
+      }
+    }
+  } catch (e) {
     return { ok: false, status: 400, error: "bad-json" };
-  }
-  if (new TextEncoder().encode(text).length > maxBytes) {
-    return { ok: false, status: 413, error: "body-too-large" };
   }
   let body;
   try { body = JSON.parse(text); } catch (e) {
@@ -1958,8 +2029,8 @@ export class CallRoom {
         }
         const user = {
           id: uid,
-          name: cleanName(incoming.name || (existing && existing.name) || "", 64),
-          username: cleanName(incoming.username || (existing && existing.username) || "", 64),
+          name: cleanName(typeof incoming.name === "string" ? incoming.name : (existing && existing.name) || "", 64),
+          username: cleanName(typeof incoming.username === "string" ? incoming.username : (existing && existing.username) || "", 64),
           status,
           ver: (existing && existing.ver) || 1,
           updatedAt: now,
@@ -2925,7 +2996,8 @@ export class CallRoom {
         else if (staleHosts.length && !existingHost) {
           await this.ctx.storage.delete("hostId");
         }
-        const history = (await this.ctx.storage.get("chat")) || [];
+        const history = sanitizeChatHistory(
+          await this.ctx.storage.get("chat").catch(() => null));
         const freshMine = this.freshPeer(ws) || mine;
         this.send(ws, {
           type: "welcome", id: att.id, token: freshMine.token,
@@ -3045,7 +3117,9 @@ export class CallRoom {
           this.send(ws, { type: "chat-rejected" });
           return;
         }
-        const text = typeof msg.text === "string" ? msg.text.trim().slice(0, msg.voice ? 200000 : 500) : "";
+        const text = msg.voice
+          ? (typeof msg.text === "string" ? msg.text.trim().slice(0, 200000) : "")
+          : cleanChatText(msg.text);
         if (!text) return;
         entry = { from: fresh.id, name: fresh.name, text, plain: true, voice: !!msg.voice, mid,
           ts: Date.now() };
@@ -3076,7 +3150,8 @@ export class CallRoom {
         if (!sender || !!sender.plain !== !!entry.plain) return;
         if (!(await this.getSettings()).chatOn) return;
         entry.name = sender.name;
-        const stored = (await this.ctx.storage.get("chat")) || [];
+        const stored = sanitizeChatHistory(
+          await this.ctx.storage.get("chat").catch(() => null));
         if (!entry.voice && stored.some((h) => h && h.from === entry.from &&
             h.mid === entry.mid)) return;
         let history = entry.voice ? stored : stored.concat(entry).slice(-100);
@@ -4077,7 +4152,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v45";
+const CACHE = "khras-shell-v46";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4623,6 +4698,18 @@ const PAGE = `<!doctype html>
   #usageBadge.warn { border-color:rgba(255,107,94,.8); }
   #usageBadge.warn .uTitle { color:#ff8a7a; }
   #usageBadge.warn .uFill { background:var(--red); }
+  /* ۷-۸ نفر: نشان مصرف قرص تک‌خطی می‌شود تا روی اسم ردیف بالا نیفتد
+     (برگرفته از آپ‌استریم SPARKY-CR در 11a6c7a). */
+  body.crowded #usageBadge { top:calc(104px + env(safe-area-inset-top));
+    max-width:min(64vw, 260px); border-radius:999px;
+    padding:5px 14px; line-height:1.5; }
+  body.crowded #usageBadge .uDetail, body.crowded #usageBadge .uBar { display:none; }
+  /* منوی بیشتر بلند است؛ فشرده‌تر تا عنوان و دکمه‌ها با هم دیده شوند */
+  #moreSheet .sheet { max-height:94dvh; }
+  #moreSheet .actions { gap:7px; }
+  #moreSheet .actions button { padding:11px 14px; }
+  #moreSheet .hint { margin-bottom:10px; }
+  #moreSheet .person { padding:8px 12px; }
   body.chatonly #usageBadge { top:calc(118px + env(safe-area-inset-top)); inset-inline-start:50%; transform:translateX(50%); width:min(430px, calc(100vw - 32px)); max-width:none; text-align:center; }
   html[dir="ltr"] body.chatonly #usageBadge { transform:translateX(-50%); }
   /* کارت مصرف در تماس (top:64، گوشه‌ی شروع) دقیقاً روی نشان‌های تایل
@@ -5079,9 +5166,26 @@ try { if (localStorage.getItem("tamas-lang") === "en") lang = "en"; } catch (e) 
 // پاک‌سازی اسم در کلاینت هم هست (سرور هم پاک می‌کند): نویسه‌های کنترلی و
 // bidi حذف می‌شوند تا اسم رابط را جابه‌جا نکند.
 function cleanName(raw, maxLen) {
-  return String(raw || "")
-    .replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]/g, "")
-    .replace(/\\s+/g, " ").trim().slice(0, maxLen || 24).trim();
+  if (typeof raw !== "string") return "";
+  var max = maxLen || 24;
+  var text = raw
+    .replace(/\\s+/g, " ")
+    .replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, "")
+    .replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180e\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u2800\\ufeff\\uffa0\\u{E0000}-\\u{E007F}]/gu, "")
+    .trim();
+  var segs;
+  try { segs = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), function (x) { return x.segment; }); }
+  catch (e) { segs = Array.from(text); }
+  var out = "", units = 0, cps = 0;
+  for (var i = 0; i < segs.length; i++) {
+    var segCps = Array.from(segs[i]);
+    var weight = Math.max(1, segCps.filter(function (c) {
+      return !/[\\p{M}\\u200c\\u200d\\ufe0e\\ufe0f\\u{1F3FB}-\\u{1F3FF}]/u.test(c); }).length);
+    if (units + weight > max || cps + segCps.length > max * 4) break;
+    out += segs[i]; units += weight; cps += segCps.length;
+  }
+  var cleaned = out.trim().replace(/[\\u200c\\u200d]+$/g, "").trim();
+  return cleaned.replace(/[\\s\\u200c\\u200d\\p{M}\\p{Cf}]/gu, "") ? cleaned : "";
 }
 function t(key, vars) {
   var text = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.fa[key] || key;
@@ -5195,7 +5299,17 @@ $("roomChip").addEventListener("click", function () {
     ta.remove();
   }
 });
-try { $("name").value = localStorage.getItem("tamas-name") || ""; } catch (e) {}
+// اسم ذخیره‌شده‌ی کهنه/خراب (خیلی بلند، فقط نویسه‌ی نامرئی) همان‌جا با
+// همان cleanName ورود محدود و بازنویسی می‌شود.
+try {
+  var savedName = localStorage.getItem("tamas-name") || "";
+  var boundedName = cleanName(savedName, 24);
+  $("name").value = boundedName;
+  if (boundedName !== savedName) {
+    if (boundedName) localStorage.setItem("tamas-name", boundedName);
+    else localStorage.removeItem("tamas-name");
+  }
+} catch (e) {}
 function firstGrapheme(text) {
   var str = String(text || "").trim();
   if (!str) return "";
@@ -5243,7 +5357,7 @@ var awaitingPassword = false;
 var settingsMode = "lobby";
 var audioOnly = false, camWasOn = true, facing = "user", handUp = false;
 var lobbyMicOn = false, lobbyCamOn = false, micPublish = false, camPublish = false;
-var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false;
+var audioPublished = false, videoPublished = false, joinedRoom = false, lobbyReady = null, lobbyCamBusy = false, lobbyMicBusy = false;
 var leaving = false, kickedOut = false, reconnectDelay = 1000, pingTimer = null;
 var connecting = false, welcomed = false, reconnectAttempts = 0;
 var enteringChat = false, joiningCall = false;
@@ -5360,6 +5474,7 @@ function setStatus(text, quiet) {
 function layout() {
   var grid = $("grid"), remotes = peers.size;
   grid.dataset.remotes = remotes;
+  document.body.classList.toggle("crowded", remotes >= 6);
   var spot = grid.querySelector(".tile.spot");
   grid.classList.toggle("spotlight", !!spot);
   var inGrid = remotes >= 3 && !spot;
@@ -7219,7 +7334,7 @@ function connectWs(isReconnect) {
         ? "passwordWrong" : msg.type === "password-too-long"
         ? "passwordTooLong" : "passwordHint");
       $("passwordSheet").hidden = false;
-      setTimeout(function () { $("passwordInput").focus(); }, 250);
+      setTimeout(function () { $("passwordInput").focus({ preventScroll: true }); }, 250);
     }
     else if (msg.type === "password-too-short" ||
              msg.type === "password-too-long") {
@@ -7320,19 +7435,30 @@ function syncLobby() {
   $("previewEmpty").style.display = showPreview ? "none" : "flex";
 }
 $("lobbyMic").onclick = async function () {
-  if (document.body.classList.contains("incall")) return;
+  if (document.body.classList.contains("incall") || lobbyMicBusy) return;
   lobbyMicOn = !lobbyMicOn; micPublish = lobbyMicOn;
   var a = track("audio");
-  if (a) a.enabled = lobbyMicOn;
+  if (a && a.readyState === "live") a.enabled = lobbyMicOn;
   else if (me && lobbyMicOn) {
+    // ترک صدا نیست یا مرده است (اجازه رد شده/دستگاه رفته): دوباره گرفته
+    // می‌شود و اگر نشد علتش گفته می‌شود؛ دکمه الکی «روشن» نمی‌شود.
+    // (برگرفته از سخت‌سازی آپ‌استریم SPARKY-CR در d6e5866.)
+    lobbyMicBusy = true;
     try {
-      var fresh = await getKind("audio");
-      if (!localStream) localStream = new MediaStream();
-      fresh.enabled = true; localStream.addTrack(fresh);
+      if (lobbyReady) await lobbyReady;
+      var cur = track("audio");
+      if (cur && cur.readyState === "live") {
+        cur.enabled = true;
+      } else {
+        var fresh = await getKind("audio");
+        if (!localStream) localStream = new MediaStream();
+        if (cur) localStream.removeTrack(cur);
+        fresh.enabled = true; localStream.addTrack(fresh);
+      }
     } catch (e) {
       lobbyMicOn = false; micPublish = false;
       setStatus(mediaErrorText("audio", e));
-    }
+    } finally { lobbyMicBusy = false; }
   }
   syncLobby();
 };
@@ -8168,7 +8294,7 @@ $("chatBtn").onclick = function () {
   unread = 0; $("chatUnread").classList.remove("show");
   fitChatSheet();
   var list = $("chatList"); list.scrollTop = list.scrollHeight;
-  setTimeout(function () { $("chatInput").focus(); }, 250);
+  setTimeout(function () { $("chatInput").focus({ preventScroll: true }); }, 250);
 };
 $("chatBackdrop").onclick = function () {
   if (!chatOnly) $("chatSheet").hidden = true;
@@ -8200,7 +8326,8 @@ $("handBtn").onclick = function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "hand", up: handUp }));
 };
 $("moreBtn").onclick = function () { syncMore(); renderPeople(); $("moreSheet").hidden = false;
-  $("closeMoreBtn").focus(); };
+  $("moreSheet").querySelector(".sheet").scrollTop = 0;
+  $("closeMoreBtn").focus({ preventScroll: true }); };
 $("moreBackdrop").onclick = function () { $("moreSheet").hidden = true; };
 $("closeMoreBtn").onclick = function () { $("moreSheet").hidden = true; };
 $("lockBtn").onclick = function () {
@@ -8209,13 +8336,13 @@ $("lockBtn").onclick = function () {
 $("lobbySettingsBtn").onclick = function () {
   if (document.body.classList.contains("incall")) return;
   settingsMode = "lobby"; syncSettingsSheet(); $("settingsSheet").hidden = false;
-  $("closeSettingsBtn").focus();
+  $("closeSettingsBtn").focus({ preventScroll: true });
 };
 $("hostSettingsBtn").onclick = function () {
   if (!isHost) return;
   settingsMode = "room"; syncSettingsSheet();
   $("moreSheet").hidden = true; $("settingsSheet").hidden = false;
-  $("closeSettingsBtn").focus();
+  $("closeSettingsBtn").focus({ preventScroll: true });
 };
 $("settingsBackdrop").onclick = function () { $("settingsSheet").hidden = true; };
 $("closeSettingsBtn").onclick = function () { $("settingsSheet").hidden = true; };
@@ -8485,7 +8612,7 @@ function openShare() {
   $("nativeShareBtn").hidden = !navigator.share;
   drawQr(roomLink());
   $("shareSheet").hidden = false;
-  $("closeShareBtn").focus();
+  $("closeShareBtn").focus({ preventScroll: true });
 }
 function closeShare() { $("shareSheet").hidden = true; }
 $("shareBackdrop").onclick = closeShare;
@@ -8517,11 +8644,11 @@ document.addEventListener("keydown", function (e) {
   if (!items.length) return;
   var first = items[0], last = items[items.length - 1];
   if (e.shiftKey && document.activeElement === first) {
-    e.preventDefault(); last.focus();
+    e.preventDefault(); last.focus({ preventScroll: true });
   } else if (!e.shiftKey && document.activeElement === last) {
-    e.preventDefault(); first.focus();
+    e.preventDefault(); first.focus({ preventScroll: true });
   } else if (!open.contains(document.activeElement)) {
-    e.preventDefault(); first.focus();
+    e.preventDefault(); first.focus({ preventScroll: true });
   }
 });
 $("copyLinkBtn").onclick = function () { copyText(roomLink(), t("copied")); };
