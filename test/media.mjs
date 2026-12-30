@@ -13,5 +13,5 @@ check("onunmute replay", src.includes("e.track.onunmute = function ()"));
 check("unknown owner still fail-closed", src.includes('if (!entry) { e.track.enabled = false; return; }'));
 check("retryCount reset", src.includes("entry.retryCount = 0;"));
 check("mediaNotArriving fa/en", (src.match(/mediaNotArriving/g)||[]).length >= 3);
-check("cache bumped", src.includes('khras-shell-v46'));
+check("cache bumped", src.includes('khras-shell-v47'));
 console.log(passed+" passed, "+failed+" failed"); process.exit(failed?1:0);

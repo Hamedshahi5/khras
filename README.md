@@ -18,6 +18,7 @@
 > - رمزنگاری سرتاسری انتخابی صدا و تصویر با همان کلید اتاق؛ اگر مرورگر پشتیبانی نکند یا کلید نباشد، صادقانه «حالت عادی» نشان داده می‌شود و کنار اسم افراد رمزنگاری‌شده 🔐 می‌آید.
 > - تب‌های «تماس | چت» بالای صفحه: ورود مستقیم به چت اتاق بدون تماس و بدون دوربین/میکروفون، با پیام سیستمی «فلانی به چت پیوست/رفت»؛ کاربر چت‌تنها یک جای از سقف ۸ نفر را می‌گیرد و مصرف SFU ندارد.
 > - کادر ورود کد اتاق دیگر، منوی کشویی ☰ زیر لوگو (میکروفون، دوربین، رمزنگاری، تنظیمات اتاق)، عکس پروفایل تلگرام در لابی، و آزادشدن دوربین/میکروفون هنگام بستن صفحه.
+> - دعوت با QR کنار لینک و کد اتاق (با دانلود QR) و اسکن QR داخل خود خراس با دوربین یا عکس گالری؛ کد اتاق پیش از ورود برای تأیید نشان داده می‌شود و فقط QR همین خراس پذیرفته می‌شود.
 > - پیام خصوصی دونفره و پیام صوتی رمزنگاری‌شده داخل چت، نشان تایپ، پاسخ با سوایپ و اسکین نقطه‌ای پخش ویس.
 > - حالت بدون توکن ربات: اگر `BOT_TOKEN` تنظیم نشده باشد، Worker توکن را نگه نمی‌دارد و در هر آپدیت تلگرام فقط یک پیام (مهم‌ترین پیام) از طریق پاسخ وبهوک فرستاده می‌شود.
 >
@@ -148,7 +149,7 @@ node test/host-settings.mjs https://<your-worker>.workers.dev  # زنده: قو�
 
 ### مجوز
 
-MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 است.
+MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 و رمزگشای جایگزین اسکن QR یعنی [jsQR](https://github.com/cozmo/jsQR) تحت مجوز Apache-2.0 است.
 
 ---
 
@@ -164,6 +165,7 @@ MIT — [LICENSE](LICENSE). فونت وزیرمتن تحت مجوز OFL-1.1 اس
 > - Selectable end-to-end encrypted audio/video; if the browser cannot support it or no key is available, plain mode is shown honestly and encrypted members carry a 🔐 next to their name.
 > - "Call | Chat" tabs at the top: direct entry to room chat without a call and without camera/microphone, with "joined/left the chat" system messages; a chat-only user takes one of the 8 places and uses no SFU egress.
 > - A room-code entry box, a ☰ drawer under the logo (microphone, camera, encryption, room settings), Telegram profile photos in the lobby, and camera/microphone release when the page closes.
+> - QR invites beside the room link and code (with QR download) and in-app QR scanning by camera or gallery image; the room code is shown for confirmation before joining, and only this Khras instance's QR codes are accepted.
 > - One-to-one private messages and encrypted voice messages in chat, a typing indicator, swipe-to-reply, and a dotted voice-player skin.
 > - Tokenless bot mode: when `BOT_TOKEN` is not set, the Worker does not hold the bot token and sends at most one message (the most important one) per Telegram update through the webhook response.
 >
@@ -294,4 +296,4 @@ This fork is based on the [original Khras by SPARKY-CR](https://github.com/SPARK
 
 ### License
 
-MIT — [LICENSE](LICENSE). The Vazirmatn font is under the OFL-1.1 license.
+MIT — [LICENSE](LICENSE). The Vazirmatn font is under the OFL-1.1 license and the fallback QR decoder [jsQR](https://github.com/cozmo/jsQR) is under the Apache-2.0 license.
