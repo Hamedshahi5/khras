@@ -12,7 +12,7 @@ function check(name, ok) {
 }
 
 // UI is present in both lobby and in-call menus, with confirmation controls.
-for (const id of ["qrCanvas", "downloadQrBtn", "scanQrBtn", "scanQrBtn2",
+for (const id of ["qrCanvas", "downloadQrBtn", "showQrBtn", "scanQrBtn", "scanQrBtn2",
                   "scanSheet", "scanVideo", "scanFile", "scanConfirm",
                   "scanGoBtn", "scanAgainBtn", "scanImageBtn"]) {
   check("UI present: " + id, src.includes('id="' + id + '"'));
@@ -21,12 +21,23 @@ check("scanner strings localized",
   src.includes('scanTitle: "اسکن QR دعوت"') &&
   src.includes('scanTitle: "Scan invite QR"'));
 check("confirmation required before navigation",
-  src.includes('$("scanGoBtn").onclick = function ()') &&
+  src.includes('$("scanGoBtn").onclick = joinScannedRoom;') &&
   src.includes("showScanFound(parsed)"));
+check("found room card and join button both select the room",
+  src.includes('<button type="button" id="scanConfirm" hidden>') &&
+  src.includes('$("scanConfirm").onclick = joinScannedRoom;') &&
+  src.includes('$("scanGoBtn").hidden = false;'));
+check("camera stage collapses so join controls stay visible",
+  src.includes('#scanStage.found { display:none; }') &&
+  src.includes('$("scanStage").classList.add("found");'));
 check("camera tracks stopped on close",
   src.includes("function closeScan()") &&
   src.includes("scanStream.getTracks().forEach"));
-check("cache bumped to v47", src.includes('const CACHE = "khras-shell-v47";'));
+check("cache bumped to v49", src.includes('const CACHE = "khras-shell-v49";'));
+check("show-my-QR localized and wired",
+  src.includes('showQr: "نمایش QR من"') &&
+  src.includes('showQr: "Show my QR"') &&
+  src.includes('$("showQrBtn").onclick = openShare;'));
 
 // Extract the exact parser shipped in the page and exercise it.
 const parseStart = src.indexOf("function parseScannedRoom(text) {");

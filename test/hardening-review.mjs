@@ -108,7 +108,7 @@ check("more sheet opens at top",
 check("sheet focus uses preventScroll",
   (src.match(/focus\(\{ preventScroll: true \}\)/g) || []).length >= 9);
 check("saved name bounded on load", src.includes("boundedName"));
-check("cache bumped to v47", src.includes('const CACHE = "khras-shell-v47";'));
+check("cache bumped to v49", src.includes('const CACHE = "khras-shell-v49";'));
 
 console.log(passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

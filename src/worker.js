@@ -4152,7 +4152,7 @@ const MANIFEST = JSON.stringify({
 
 // سرویس‌ورکر فقط پوسته‌ی برنامه را کش می‌کند؛ هرگز رسانه یا API را نه.
 const SW_JS = `
-const CACHE = "khras-shell-v47";
+const CACHE = "khras-shell-v49";
 const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png",
   "/fonts/Vazirmatn-FD-Regular.woff2", "/fonts/Vazirmatn-FD-Bold.woff2"];
 self.addEventListener("install", (e) => {
@@ -4451,6 +4451,7 @@ const PAGE = `<!doctype html>
              border:1px solid rgba(255,255,255,.16); border-radius:999px; padding:8px 16px;
              color:var(--mist); font-size:13px; font-family:inherit; cursor:pointer; }
   #roomHint .chip.copied { border-color:var(--amber); color:var(--amber); }
+  #roomHint .chip.qrPrimary { background:var(--amber); border-color:var(--amber); color:var(--amber-ink); font-weight:800; }
   #roomHint .chip b { color:var(--amber); letter-spacing:2px; font-size:14px;
              font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; direction:ltr; }
   body.incall { overflow:hidden; height:100dvh; }
@@ -4800,8 +4801,10 @@ const PAGE = `<!doctype html>
   #scanFrame { position:absolute; inset:13%; border:3px solid var(--amber); border-radius:24px;
     box-shadow:0 0 0 999px rgba(0,0,0,.38); pointer-events:none; }
   #scanStatus { min-height:24px; color:var(--mist); font-size:13.5px; line-height:1.8; margin:0 0 12px; }
-  #scanConfirm { border:1px solid rgba(255,184,77,.55); background:rgba(255,184,77,.09);
+  #scanConfirm { display:block; width:100%; border:1px solid rgba(255,184,77,.55);
+    background:rgba(255,184,77,.09); color:inherit; font:inherit; cursor:pointer;
     border-radius:18px; padding:14px; margin:0 0 12px; }
+  #scanStage.found { display:none; }
   #scanConfirm[hidden] { display:none; }
   #scanConfirmCode { direction:ltr; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
     font-size:24px; font-weight:800; letter-spacing:3px; color:var(--amber); margin:4px 0; }
@@ -4844,7 +4847,7 @@ const PAGE = `<!doctype html>
         <input id="roomCodeInput" data-i18n-ph="roomCodePh" data-i18n-aria="roomCodePh" aria-label="کد اتاق دیگه‌ای داری؟" placeholder="کد اتاق دیگه‌ای داری؟" maxlength="200" autocomplete="off" autocapitalize="characters">
         <button type="button" id="roomCodeBtn"><span data-i18n="roomCodeGo">برو به اون اتاق</span></button>
       </div>
-      <p id="roomHint"><button type="button" id="scanQrBtn" class="chip"><span aria-hidden="true">▦</span><span data-i18n="scanQr">اسکن QR</span></button><button type="button" id="roomCodeToggle" aria-expanded="false" aria-controls="roomCodeRow2"><span data-i18n="roomCodeOther">اتاق دیگه‌ای؟</span></button></p>
+      <p id="roomHint"><button type="button" id="showQrBtn" class="chip qrPrimary"><span aria-hidden="true">▦</span><span data-i18n="showQr">نمایش QR من</span></button><button type="button" id="scanQrBtn" class="chip"><span aria-hidden="true">▦</span><span data-i18n="scanQr">اسکن QR</span></button><button type="button" id="roomCodeToggle" aria-expanded="false" aria-controls="roomCodeRow2"><span data-i18n="roomCodeOther">اتاق دیگه‌ای؟</span></button></p>
     </div>
     <div id="loginBox" hidden>
       <h2 data-i18n="loginTitle">ورود با تلگرام</h2>
@@ -4871,7 +4874,7 @@ const PAGE = `<!doctype html>
   <button type="button" data-emoji="🎉" data-i18n-aria="reactParty" aria-label="party">🎉</button>
   <button type="button" id="handBtn" aria-pressed="false">✋ <span data-i18n="raiseHand">دست</span></button>
 </div></div>
-<div id="waiting"><div class="waitingInner"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span><button type="button" id="waitingInviteBtn"><span data-i18n="shareTitle">دعوت به اتاق</span></button></div></div>
+<div id="waiting"><div class="waitingInner"><span data-i18n="waiting">منتظر بقیه‌ایم؛ لینک اتاق رو بفرست</span><button type="button" id="waitingInviteBtn"><span aria-hidden="true">▦ </span><span data-i18n="showQr">نمایش QR من</span></button></div></div>
 <div id="usageBadge" hidden role="status"></div>
 <div id="callTimer">00:00</div>
 <div id="toast" role="status"><span></span></div>
@@ -4906,13 +4909,13 @@ const PAGE = `<!doctype html>
     </div>
     <canvas id="scanCanvas" hidden></canvas>
     <p id="scanStatus" role="status" aria-live="polite"></p>
-    <div id="scanConfirm" hidden>
+    <button type="button" id="scanConfirm" hidden>
       <div data-i18n="scanConfirm">این اتاق پیدا شد:</div>
       <div id="scanConfirmCode"></div>
       <div id="scanConfirmHint"></div>
-    </div>
+    </button>
     <div class="actions">
-      <button id="scanGoBtn" class="amber" hidden><span data-i18n="scanGo">ورود به این اتاق</span></button>
+      <button type="button" id="scanGoBtn" class="amber" hidden><span data-i18n="scanGo">ورود به این اتاق</span></button>
       <button id="scanAgainBtn" hidden><span data-i18n="scanAgain">اسکن دوباره</span></button>
       <button id="scanImageBtn"><span data-i18n="scanChooseImage">انتخاب عکس QR</span></button>
       <button id="closeScanBtn" class="ghost"><span data-i18n="close">بستن</span></button>
@@ -4946,7 +4949,7 @@ const PAGE = `<!doctype html>
     <h3 data-i18n="more">بیشتر</h3>
     <p class="hint" id="moreHint"></p>
     <div class="actions">
-      <button id="shareBtn"><span data-i18n="share">لینک اتاق</span></button>
+      <button id="shareBtn"><span aria-hidden="true">▦ </span><span data-i18n="showQr">نمایش QR من</span></button>
       <button id="scanQrBtn2"><span data-i18n="scanQr">اسکن QR</span></button>
       <button id="screenBtn" aria-pressed="false"><span data-i18n="screenShare">اشتراک صفحه</span><span class="st" id="screenState"></span></button>
       <button id="audioOnlyBtn" aria-pressed="false"><span data-i18n="audioOnly">فقط صدا (کم‌مصرف)</span><span class="st" id="audioOnlyState"></span></button>
@@ -5057,7 +5060,7 @@ var STRINGS = {
     linkCopied: "لینک کپی شد؛ بفرستش برای دوستات.", roomLink: "لینک اتاق:",
     shareTitle: "دعوت به اتاق", shareHint: "کیو‌آر رو اسکن کنن، یا لینک و کد رو بفرست",
     copyLink: "کپی لینک", nativeShare: "اشتراک‌گذاری", close: "بستن", downloadQr: "دانلود QR",
-    scanQr: "اسکن QR", scanTitle: "اسکن QR دعوت",
+    showQr: "نمایش QR من", scanQr: "اسکن QR", scanTitle: "اسکن QR دعوت",
     scanHint: "QR اتاق رو جلوی دوربین بگیر؛ قبل از ورود، کد اتاق رو تأیید می‌کنی.",
     scanSearching: "دنبال QR می‌گردم…", scanChooseImage: "انتخاب عکس QR",
     scanConfirm: "این اتاق پیدا شد:", scanGo: "ورود به این اتاق", scanAgain: "اسکن دوباره",
@@ -5175,7 +5178,7 @@ var STRINGS = {
     linkCopied: "Link copied; send it to your friends.", roomLink: "Room link:",
     shareTitle: "Invite to the room", shareHint: "Let them scan the QR, or send the link and code",
     copyLink: "Copy link", nativeShare: "Share", close: "Close", downloadQr: "Download QR",
-    scanQr: "Scan QR", scanTitle: "Scan invite QR",
+    showQr: "Show my QR", scanQr: "Scan QR", scanTitle: "Scan invite QR",
     scanHint: "Point the camera at the room QR; you will confirm the room code before joining.",
     scanSearching: "Looking for a QR code…", scanChooseImage: "Choose QR image",
     scanConfirm: "Room found:", scanGo: "Join this room", scanAgain: "Scan again",
@@ -8734,6 +8737,7 @@ $("nativeShareBtn").onclick = async function () {
   try { await navigator.share({ title: t("appName"), url: roomLink() }); } catch (e) {}
 };
 $("shareBtn").onclick = openShare;
+$("showQrBtn").onclick = openShare;
 $("waitingInviteBtn").onclick = openShare;
 
 /* --- اسکن QR داخل خراس: فقط لینک همین خراس یا کد خام اتاق پذیرفته می‌شود؛
@@ -8827,12 +8831,13 @@ function showScanFound(parsed) {
     parsed.code === room ? t("roomCodeSame") :
     (document.body.classList.contains("incall") || chatOnly) ?
       t("scanLeaveHint") : t("scanConfirmHint");
+  $("scanStage").classList.add("found");
   $("scanConfirm").hidden = false;
-  $("scanGoBtn").hidden = parsed.code === room;
+  $("scanGoBtn").hidden = false;
   $("scanAgainBtn").hidden = false;
   if (navigator.vibrate) navigator.vibrate(40);
-  (parsed.code === room ? $("scanAgainBtn") : $("scanGoBtn"))
-    .focus({ preventScroll: true });
+  $("scanGoBtn").scrollIntoView({ block: "nearest" });
+  $("scanGoBtn").focus({ preventScroll: true });
 }
 async function handleScannedText(text, gen) {
   var parsed = parseScannedRoom(text);
@@ -8867,6 +8872,7 @@ async function openScan() {
   $("moreSheet").hidden = true;
   var gen = ++scanGen;
   scanFound = null;
+  $("scanStage").classList.remove("found");
   $("scanConfirm").hidden = true;
   $("scanGoBtn").hidden = true;
   $("scanAgainBtn").hidden = true;
@@ -8904,13 +8910,22 @@ $("scanQrBtn2").onclick = openScan;
 $("scanBackdrop").onclick = closeScan;
 $("closeScanBtn").onclick = closeScan;
 $("scanAgainBtn").onclick = openScan;
-$("scanGoBtn").onclick = function () {
-  if (!scanFound || scanFound.code === room) return;
-  var target = location.pathname + "?room=" + scanFound.code;
-  if (scanFound.legacy) target += "#k=" + scanFound.legacy;
+function joinScannedRoom() {
+  if (!scanFound) return;
+  var found = scanFound;
   closeScan();
+  if (found.code === room) {
+    setStatus(t("roomCodeSame"));
+    if (!document.body.classList.contains("incall") && !chatOnly)
+      $("joinBtn").focus({ preventScroll: true });
+    return;
+  }
+  var target = location.pathname + "?room=" + found.code;
+  if (found.legacy) target += "#k=" + found.legacy;
   location.href = target;
-};
+}
+$("scanGoBtn").onclick = joinScannedRoom;
+$("scanConfirm").onclick = joinScannedRoom;
 $("scanImageBtn").onclick = function () { $("scanFile").click(); };
 $("scanFile").addEventListener("change", async function () {
   var file = this.files && this.files[0];
